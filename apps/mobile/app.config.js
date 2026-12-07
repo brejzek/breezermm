@@ -44,10 +44,16 @@ module.exports = ({ config }) => {
   const sentryDsn = resolveSentryDsn(process.env);
   assertReleaseApiUrl(process.env);
 
+  const devBundleId =
+    typeof process.env.BREEZE_IOS_BUNDLE_ID === 'string' && process.env.BREEZE_IOS_BUNDLE_ID.trim().length > 0
+      ? process.env.BREEZE_IOS_BUNDLE_ID.trim()
+      : null;
+
   return {
     ...config,
     ios: {
       ...config.ios,
+      ...(devBundleId ? { bundleIdentifier: devBundleId } : {}),
       associatedDomains: resolveAssociatedDomains(
         config.ios && config.ios.associatedDomains,
         process.env.BREEZE_ASSOCIATED_DOMAINS

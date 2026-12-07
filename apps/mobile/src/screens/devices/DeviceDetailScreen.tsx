@@ -24,6 +24,7 @@ import { formatCountLabel, formatDetailValue, formatIpValue, formatOsVersionValu
 
 interface Props {
   route: { params: { device: Device } };
+  navigation: { navigate: (screen: 'RemoteDesktop', params: { device: Device }) => void };
 }
 
 /**
@@ -201,7 +202,7 @@ function ActionButton({
   );
 }
 
-export function DeviceDetailScreen({ route }: Props) {
+export function DeviceDetailScreen({ route, navigation }: Props) {
   const theme = useApprovalTheme('dark');
   const { device } = route.params;
   const [metrics, setMetrics] = useState<Device['metrics']>(device.metrics);
@@ -458,6 +459,16 @@ export function DeviceDetailScreen({ route }: Props) {
           marginTop: spacing[3],
         }}
       >
+        <ActionButton
+          label="Connect Desktop"
+          onPress={() => navigation.navigate('RemoteDesktop', { device })}
+          loading={false}
+          disabled={offline || actionLoading !== null}
+          textHi={theme.textHi}
+          bg={theme.bg2}
+          border={theme.border}
+          brand={theme.brand}
+        />
         <ActionButton
           label="Reboot"
           onPress={() => handleAction('reboot')}

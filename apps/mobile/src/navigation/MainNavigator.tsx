@@ -22,6 +22,7 @@ import { AttachmentViewerScreen } from '../screens/tickets/AttachmentViewerScree
 import { TimesheetScreen } from '../screens/time/TimesheetScreen';
 import { TimeSuggestionsScreen } from '../screens/time/TimeSuggestionsScreen';
 import { WispThreadScreen } from '../screens/wisp/WispThreadScreen';
+import { RemoteDesktopScreen } from '../screens/remote/RemoteDesktopScreen';
 import { flushPendingNavigation, type WispThreadParams } from './navigationRef';
 import type { CommentMode } from '../screens/tickets/commentMode';
 import { HomeIcon, SystemsIcon, TicketsIcon, TimeIcon } from '../components/TabIcons';
@@ -115,6 +116,12 @@ export type MainTabParamList = {
   TimeTab: undefined;
 };
 
+export type MainRootStackParamList = {
+  MainTabs: NavigatorScreenParams<MainTabParamList> | undefined;
+  RemoteDesktop: { device: Device };
+};
+
+const MainRootStack = createNativeStackNavigator<MainRootStackParamList>();
 const Tab = createBottomTabNavigator<MainTabParamList>();
 const HomeStack = createNativeStackNavigator<HomeStackParamList>();
 const SystemsStack = createNativeStackNavigator<SystemsStackParamList>();
@@ -264,25 +271,7 @@ function TabBarWithTimer(props: BottomTabBarProps) {
   );
 }
 
-export function MainNavigator() {
-  // Second flush source for buffered ticket taps (#4336), and the one that
-  // matters most.
-  //
-  // NavigationContainer's `onReady` fires at most ONCE per container instance —
-  // react-navigation guards it with an `onReadyCalledRef` it never resets
-  // (@react-navigation/core BaseNavigationContainer) — while the container's
-  // readiness is defined as "a root navigator has registered a focus listener",
-  // i.e. THIS component being mounted. ApprovalGate renders ApprovalScreen
-  // instead of its children for the duration of an approval takeover, so
-  // readiness genuinely cycles true -> false -> true inside one session.
-  //
-  // A ticket tap taken while an approval is on screen therefore buffers, and
-  // `onReady` never fires again to release it. Flushing on mount here delivers
-  // it the moment the tab tree comes back, which is exactly the behaviour the
-  // spec asks for: the tap navigates underneath and is revealed when the
-  // decision clears. This runs after the navigator's own effects (React flushes
-  // child effects before parent effects), so the container is ready by now;
-  // flushPendingNavigation re-buffers rather than dropping if it somehow is not.
+function MainTabsNavigator() {
   useEffect(() => {
     flushPendingNavigation();
   }, []);
@@ -357,5 +346,22 @@ export function MainNavigator() {
       />
     </Tab.Navigator>
     </>
+  );
+}
+
+export function MainNavigator() {
+  return (
+    <MainRootStack.Navigator screenOptions={{ headerShown: false }}>
+      <MainRootStack.Screen name="MainTabs" component={MainTabsNavigator} />
+      <MainRootStack.Screen
+        name="RemoteDesktop"
+        component={RemoteDesktopScreen}
+        options={{
+          presentation: 'fullScreenModal',
+          gestureEnabled: false,
+          headerShown: false,
+        }}
+      />
+    </MainRootStack.Navigator>
   );
 }

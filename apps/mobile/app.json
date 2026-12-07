@@ -4,11 +4,11 @@
     "slug": "breeze-rmm",
     "scheme": "breeze",
     "version": "1.0.6",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": false,
+      "supportsTablet": true,
       "bundleIdentifier": "com.breeze.rmm",
       "buildNumber": "85",
       "entitlements": {
@@ -153,6 +153,8 @@
           "project": "breeze-mobile"
         }
       ],
+      "@config-plugins/react-native-webrtc",
+      "expo-screen-orientation",
       "./src/config/androidUploadSigning.js",
       [
         "expo-build-properties",
