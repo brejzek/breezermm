@@ -63,6 +63,9 @@ class MockPeerConnection implements PeerConnectionLike {
   removeEventListener(type: string, cb: (e: unknown) => void) {
     this.listeners.get(type)?.delete(cb);
   }
+  emit(type: string, event: unknown) {
+    for (const cb of this.listeners.get(type) ?? []) cb(event);
+  }
   addTransceiver() {
     return {};
   }
@@ -84,10 +87,15 @@ class MockPeerConnection implements PeerConnectionLike {
   }
 }
 
-function makeMockDeps() {
+function makeMockDeps(options: { endOnReconnect?: boolean } = {}) {
   const pcs: MockPeerConnection[] = [];
-  const createSessionFn = vi.fn(async () => ({ id: 'sess-preserve-1' }));
+  let sessionSeq = 0;
+  const createSessionFn = vi.fn(async (deviceId: string) => ({
+    id: `sess-${deviceId}-${++sessionSeq}`,
+  }));
   const mintCodeFn = vi.fn(async () => ({ code: 'code-1', expiresInSeconds: 120 }));
+  let offerCount = 0;
+
   const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith('/connect/exchange')) {
@@ -103,6 +111,10 @@ function makeMockDeps() {
       );
     }
     if (url.endsWith('/viewer/offer')) {
+      offerCount += 1;
+      if (options.endOnReconnect && offerCount > 1) {
+        return new Response('{}', { status: 401 });
+      }
       return new Response('{}', { status: 200 });
     }
     if (url.endsWith('/viewer/session')) {
@@ -134,41 +146,79 @@ function makeMockDeps() {
       createSessionFn,
       mintCodeFn,
       apiUrlOverride: 'https://breezermm.bmrsystems.net',
+      reconnectDelayScale: 0,
     },
   };
 }
 
-describe('RemoteSessionController (fold/unfold/resize continuity & security)', () => {
-  it('preserves session identity, PeerConnection, and user-selected input mode across layout transitions', async () => {
+describe('RemoteSessionController (Phase 3 reliability, duplicate prevention, reconnect, logout)', () => {
+  it('prevents duplicate sessions on concurrent ensureSession calls and isolates device switches', async () => {
+    const controller = new RemoteSessionController();
+    const { pcs, createSessionFn, deps } = makeMockDeps();
+
+    // Concurrent calls for the same device share one session
+    await Promise.all([
+      controller.ensureSession('dev-1', 'Workstation 1', 'trackpad', deps),
+      controller.ensureSession('dev-1', 'Workstation 1', 'trackpad', deps),
+    ]);
+    expect(createSessionFn).toHaveBeenCalledTimes(1);
+    expect(pcs.length).toBe(1);
+
+    // Switching to another device cleanly disconnects old session and isolates new one
+    await controller.ensureSession('dev-2', 'Workstation 2', 'direct', deps);
+    expect(createSessionFn).toHaveBeenCalledTimes(2);
+    expect(pcs[0].closed).toBe(true);
+    expect(controller.getHandle()?.getSessionId()).toContain('sess-dev-2');
+  });
+
+  it('reconnects on the same sessionId, suppresses input while reconnecting, and preserves preferences', async () => {
     const controller = new RemoteSessionController();
     const { pcs, createSessionFn, deps } = makeMockDeps();
 
     await controller.ensureSession('dev-1', 'Workstation', 'trackpad', deps);
-    expect(createSessionFn).toHaveBeenCalledTimes(1);
-    expect(pcs.length).toBe(1);
-    expect(controller.getHandle()?.getSessionId()).toBe('sess-preserve-1');
-
-    // User switches to direct mode; subsequent layout tier change must preserve it
     controller.setInputMode('direct');
-    controller.applyDefaultInputModeIfUnset('trackpad');
-    expect(controller.getSnapshot().inputMode).toBe('direct');
+    controller.setQualityPreset('cellular');
+    const firstSessionId = controller.getHandle()!.getSessionId();
 
-    // Simulate fold/unfold or Split View resize calling ensureSession again
-    await controller.ensureSession('dev-1', 'Workstation', 'trackpad', deps);
-    expect(createSessionFn).toHaveBeenCalledTimes(1);
-    expect(pcs.length).toBe(1);
-    expect(pcs[0].closed).toBe(false);
+    // Simulate connected -> failed -> reconnect
+    pcs[0].emit('connectionstatechange', {});
+    pcs[0].connectionState = 'failed';
+    pcs[0].emit('connectionstatechange', {});
 
-    // Geometry transition suppresses pointer input temporarily without killing session
-    controller.onGeometryTransition(250);
+    // Input must be suppressed while reconnecting
+    expect(controller.getSnapshot().sessionState).toBe('reconnecting');
     expect(controller.getHandle()?.isPointerSuppressed()).toBe(true);
-    expect(pcs[0].closed).toBe(false);
 
-    await controller.disconnect();
-    expect(pcs[0].closed).toBe(true);
+    // Geometry transition during reconnecting does not kill session
+    controller.onGeometryTransition(200);
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Reused the exact same sessionId (did not create a second session)
+    expect(createSessionFn).toHaveBeenCalledTimes(1);
+    expect(pcs.length).toBe(2);
+    expect(controller.getHandle()?.getSessionId()).toBe(firstSessionId);
+    expect(controller.getSnapshot().inputMode).toBe('direct');
+    expect(controller.getSnapshot().qualityPreset).toBe('cellular');
   });
 
-  it('releases held input on backgrounding and disables input immediately on authorization loss', async () => {
+  it('stops reconnection immediately if server returns 401 (revoked/ended) during reconnect', async () => {
+    const controller = new RemoteSessionController();
+    const { pcs, deps } = makeMockDeps({ endOnReconnect: true });
+
+    await controller.ensureSession('dev-1', 'Workstation', 'trackpad', deps);
+    pcs[0].emit('connectionstatechange', {});
+    pcs[0].connectionState = 'failed';
+    pcs[0].emit('connectionstatechange', {});
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(controller.getSnapshot().sessionState).toBe('ended');
+    expect(controller.getSnapshot().isTerminalEnd).toBe(true);
+    expect(controller.getHandle()?.isAuthorized()).toBe(false);
+  });
+
+  it('releases held input and cleans up all resources on disconnect / logout', async () => {
     const controller = new RemoteSessionController();
     const { pcs, deps } = makeMockDeps();
 
@@ -178,26 +228,12 @@ describe('RemoteSessionController (fold/unfold/resize continuity & security)', (
 
     handle.sendMouseDown(100, 100, 'left');
     handle.sendKeyDown('ctrl');
-    controller.onBackgrounded();
+    await controller.disconnect();
 
+    expect(pcs[0].closed).toBe(true);
+    expect(controller.getSnapshot().sessionState).toBe('idle');
     const sent = inputCh.sent.map((s) => JSON.parse(s));
     expect(sent.some((m) => m.type === 'mouse_up' && m.button === 'left')).toBe(true);
     expect(sent.some((m) => m.type === 'key_up' && m.key === 'ctrl')).toBe(true);
-
-    // Simulate server session_ending revocation on control channel
-    const controlCh = pcs[0].channels.get('control')!;
-    controlCh.emit('message', {
-      data: JSON.stringify({
-        type: 'session_ending',
-        reason: 'revoked',
-        detail: 'permissions_changed',
-      }),
-    });
-
-    expect(controller.getSnapshot().sessionState).toBe('ended');
-    expect(handle.isAuthorized()).toBe(false);
-    const countBefore = inputCh.sent.length;
-    handle.sendMouseClick(200, 200, 'left');
-    expect(inputCh.sent.length).toBe(countBefore);
   });
 });

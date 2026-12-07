@@ -9,6 +9,8 @@ import {
 
 import type { AdaptiveLayoutTier, Point2D, SafeAreaInsetsLike, Size2D } from '../../lib/adaptiveLayout';
 import { clampToolbarPosition } from '../../lib/adaptiveLayout';
+import type { ClipboardPolicyState } from '../../services/remote/clipboardSync';
+import { QUALITY_PRESETS, type QualityPreset } from '../../services/remote/qualityManager';
 import type { InputMode } from '../../services/remote/remoteSessionController';
 import type { ConnectionMetrics } from '../../services/remote/types';
 import { palette, radii, spacing, type } from '../../theme';
@@ -26,6 +28,8 @@ interface Props {
   dedicatedTrackpadVisible: boolean;
   monitorCount: number;
   activeMonitorIndex: number;
+  clipboard: ClipboardPolicyState;
+  qualityPreset: QualityPreset;
   metrics: ConnectionMetrics | null;
   zoomScale: number;
   onToggleInputMode: () => void;
@@ -33,6 +37,10 @@ interface Props {
   onToggleKeyboard: () => void;
   onToggleSpecialKeys: () => void;
   onOpenMonitorPicker: () => void;
+  onCopyFromRemote: () => void;
+  onPasteToRemote: () => void;
+  onCycleQuality: () => void;
+  onRequestKeyframe: () => void;
   onToggleDedicatedTrackpad: () => void;
   onResetZoom: () => void;
   onDisconnect: () => void;
@@ -51,6 +59,8 @@ export function FloatingToolbar({
   dedicatedTrackpadVisible,
   monitorCount,
   activeMonitorIndex,
+  clipboard,
+  qualityPreset,
   metrics,
   zoomScale,
   onToggleInputMode,
@@ -58,6 +68,10 @@ export function FloatingToolbar({
   onToggleKeyboard,
   onToggleSpecialKeys,
   onOpenMonitorPicker,
+  onCopyFromRemote,
+  onPasteToRemote,
+  onCycleQuality,
+  onRequestKeyframe,
   onToggleDedicatedTrackpad,
   onResetZoom,
   onDisconnect,
@@ -98,6 +112,9 @@ export function FloatingToolbar({
             : null,
         metrics.fps !== null ? `${metrics.fps}fps` : null,
         metrics.rttMs !== null ? `${metrics.rttMs}ms` : null,
+        metrics.lossPct !== undefined && metrics.lossPct !== null
+          ? `${metrics.lossPct}% loss`
+          : null,
       ]
         .filter(Boolean)
         .join(' · ')
@@ -283,6 +300,42 @@ export function FloatingToolbar({
             onPress={onOpenMonitorPicker}
           />
         ) : null}
+        {clipboard.ready && clipboard.hostToViewer && clipboard.hasRemoteText ? (
+          <ToolbarButton
+            label="Copy"
+            active={false}
+            chipBg={chipBg}
+            activeBg={activeBg}
+            textColor={textHi}
+            onPress={onCopyFromRemote}
+          />
+        ) : null}
+        {clipboard.ready && clipboard.viewerToHost ? (
+          <ToolbarButton
+            label="Paste"
+            active={false}
+            chipBg={chipBg}
+            activeBg={activeBg}
+            textColor={textHi}
+            onPress={onPasteToRemote}
+          />
+        ) : null}
+        <ToolbarButton
+          label={`Qual: ${QUALITY_PRESETS[qualityPreset].label}`}
+          active={qualityPreset !== 'auto'}
+          chipBg={chipBg}
+          activeBg={activeBg}
+          textColor={textHi}
+          onPress={onCycleQuality}
+        />
+        <ToolbarButton
+          label="Keyframe"
+          active={false}
+          chipBg={chipBg}
+          activeBg={activeBg}
+          textColor={textHi}
+          onPress={onRequestKeyframe}
+        />
         {tier !== 'compact' ? (
           <ToolbarButton
             label="Pad Dock"

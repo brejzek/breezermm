@@ -7,7 +7,13 @@ import {
   resolveAnswerTimeoutMs,
 } from './answerPoll';
 import {
+  type ClipboardPolicyState,
+  ClipboardSyncSession,
+  INITIAL_CLIPBOARD_POLICY,
+} from './clipboardSync';
+import {
   type FetchLike,
+  announceViewerReconnect,
   createDesktopSession,
   endViewerSession,
   exchangeDesktopConnectCode,
@@ -21,6 +27,12 @@ import {
 import { GeometryHold, ViewportTransitionHold } from './geometryHold';
 import { HeldInputTracker } from './heldInputTracker';
 import {
+  type IceStatsPeerLike,
+  classifyIceFailure,
+  iceFailureMessage,
+  summarizeIcePath,
+} from './iceFailure';
+import {
   type IceCandidateInitLike,
   type PeerConnectionTrickleLike,
   createIceTrickle,
@@ -32,6 +44,12 @@ import {
 import { InputSequencer } from './inputSequencer';
 import { type MonitorStateSnapshot, MonitorManager } from './monitorManager';
 import { MouseMoveThrottler } from './mouseMoveThrottler';
+import {
+  type QualityPreset,
+  applyQualityPreset,
+  sendKeyframeRequest,
+} from './qualityManager';
+import { ReconnectionManager } from './reconnectionManager';
 import { type InputChannelLike, ReliableInputRouter } from './reliableInput';
 import {
   LEASE_LOST_MESSAGE,
@@ -39,10 +57,10 @@ import {
   startRevocationLeaseRenewal,
 } from './revocationLease';
 import { parseSessionEndingMessage, sessionEndingText } from './sessionEnd';
+import { createStatsReporter } from './statsReporter';
 import {
   AgentSessionError,
   type ConnectionMetrics,
-  type IceCandidatePairType,
   type IceServerConfig,
   type RemoteDesktopSessionAuth,
   type RemoteSessionState,
@@ -50,7 +68,6 @@ import {
 } from './types';
 
 export const ICE_GATHER_TIMEOUT_MS = 3000;
-const STATS_POLL_INTERVAL_MS = 2000;
 
 export interface RemoteCursorState {
   x: number;
@@ -78,11 +95,12 @@ export interface MediaStreamLike {
   getVideoTracks?: () => Array<{ kind?: string }>;
 }
 
-export interface PeerConnectionLike extends PeerConnectionTrickleLike {
+export interface PeerConnectionLike extends PeerConnectionTrickleLike, IceStatsPeerLike {
   iceGatheringState?: string;
   iceConnectionState?: string;
   connectionState?: string;
   localDescription?: { type?: string; sdp?: string } | null;
+  remoteDescription?: { type?: string; sdp?: string } | null;
   addTransceiver: (kind: 'video' | 'audio', init?: { direction?: string }) => unknown;
   createDataChannel: (
     label: string,
@@ -91,7 +109,6 @@ export interface PeerConnectionLike extends PeerConnectionTrickleLike {
   createOffer: () => Promise<{ type: string; sdp?: string }>;
   setLocalDescription: (desc: { type: string; sdp?: string }) => Promise<void>;
   setRemoteDescription: (desc: { type: string; sdp: string }) => Promise<void>;
-  getStats?: () => Promise<Map<string, Record<string, unknown>> | Array<Record<string, unknown>>>;
   close: () => void;
 }
 
@@ -113,6 +130,7 @@ export interface RemoteDesktopCallbacks {
   onMetricsUpdate?: (metrics: ConnectionMetrics) => void;
   onMonitorsChange?: (snapshot: MonitorStateSnapshot) => void;
   onCapabilitiesChange?: (caps: InputCapabilitiesSnapshot) => void;
+  onClipboardChange?: (state: ClipboardPolicyState) => void;
   onRemoteCursor?: (cursor: RemoteCursorState) => void;
   onNotice?: (message: string) => void;
   onEnded: (reason: string, terminal: boolean) => void;
@@ -140,6 +158,12 @@ export interface RemoteDesktopSessionHandle {
   switchMonitor: (index: number) => void;
   refreshMonitors: () => void;
   noteVideoDimensions: (width: number, height: number) => void;
+  setQualityPreset: (preset: QualityPreset) => void;
+  requestKeyframe: () => void;
+  getClipboardState: () => ClipboardPolicyState;
+  takeRemoteClipboardText: () => string;
+  pasteClipboardText: (text: string) => Promise<void>;
+  triggerReconnect: () => void;
   onGeometryTransition: (durationMs?: number) => void;
   onBackgrounded: () => void;
   disconnect: () => Promise<void>;
@@ -152,6 +176,7 @@ export interface StartRemoteDesktopDeps {
   mintCodeFn?: (sessionId: string) => Promise<{ code: string; expiresInSeconds: number }>;
   apiUrlOverride?: string;
   now?: () => number;
+  reconnectDelayScale?: number;
 }
 
 function parseRetryAfterMs(header: string | null): number | null {
@@ -281,32 +306,6 @@ async function pollForAnswer(
   );
 }
 
-function extractCandidatePairType(
-  reports: Iterable<Record<string, unknown>>,
-): IceCandidatePairType {
-  const byId = new Map<string, Record<string, unknown>>();
-  const rows: Array<Record<string, unknown>> = [];
-  for (const r of reports) {
-    rows.push(r);
-    if (typeof r.id === 'string') byId.set(r.id, r);
-  }
-
-  for (const r of rows) {
-    if (r.type !== 'candidate-pair') continue;
-    if (r.state !== 'succeeded' && r.nominated !== true) continue;
-    const local = typeof r.localCandidateId === 'string' ? byId.get(r.localCandidateId) : undefined;
-    const remote =
-      typeof r.remoteCandidateId === 'string' ? byId.get(r.remoteCandidateId) : undefined;
-    if (local?.candidateType === 'relay' || remote?.candidateType === 'relay') {
-      return 'relay';
-    }
-    if (local?.candidateType || remote?.candidateType) {
-      return 'direct';
-    }
-  }
-  return 'unknown';
-}
-
 function attachChannelListener(
   ch: DataChannelLike,
   type: 'open' | 'message',
@@ -330,35 +329,29 @@ export async function startRemoteDesktopSession(
   const now = deps.now ?? Date.now;
   const createSessionFn = deps.createSessionFn ?? createDesktopSession;
   const mintCodeFn = deps.mintCodeFn ?? mintDesktopConnectCode;
+  const delayScale = deps.reconnectDelayScale ?? 1;
 
   const abortController = new AbortController();
   const signal = abortController.signal;
-
   const connectStartedAt = now();
-  let metrics: ConnectionMetrics = {
-    connectStartedAt,
-    connectedAt: null,
-    connectDurationMs: null,
-    iceCandidatePairType: 'unknown',
-    fps: null,
-    rttMs: null,
-    kbps: null,
-  };
 
   let auth: RemoteDesktopSessionAuth | null = null;
   let pc: PeerConnectionLike | null = null;
   let inputChannel: DataChannelLike | null = null;
   let controlChannel: DataChannelLike | null = null;
   let cursorChannel: DataChannelLike | null = null;
+  let clipboardChannel: DataChannelLike | null = null;
   let trickle: ReturnType<typeof createIceTrickle> | null = null;
   let stopLease: (() => void) | null = null;
+  let stopStats: (() => void) | null = null;
   let tokenExpiryTimer: ReturnType<typeof setTimeout> | null = null;
-  let statsTimer: ReturnType<typeof setInterval> | null = null;
-  let prevBytesReceived: number | null = null;
-  let prevStatsAt: number | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnecting = false;
   let disconnected = false;
   let terminalNotified = false;
   let authorized = false;
+  let currentQuality: QualityPreset = 'auto';
+  let desiredMonitorIndex: number | null = null;
 
   const sequencer = new InputSequencer();
   const capsGate = createInputCapabilitiesGate();
@@ -366,6 +359,11 @@ export async function startRemoteDesktopSession(
   const viewportHold = new ViewportTransitionHold();
   const heldTracker = new HeldInputTracker();
   const monitorManager = new MonitorManager(geometryHold, now);
+  const reconnectMgr = new ReconnectionManager(now);
+  const clipboardSync = new ClipboardSyncSession(
+    (st) => callbacks.onClipboardChange?.(st),
+    now,
+  );
 
   const sendControl = (payload: Record<string, unknown>): boolean => {
     if (!controlChannel || controlChannel.readyState !== 'open' || !authorized) {
@@ -390,7 +388,7 @@ export async function startRemoteDesktopSession(
 
   const moveThrottler = new MouseMoveThrottler({
     sendMove: (x, y) => {
-      if (!authorized) return;
+      if (!authorized || reconnecting) return;
       heldTracker.notePointerPosition(x, y);
       router.send({ type: 'mouse_move', x, y });
     },
@@ -400,6 +398,7 @@ export async function startRemoteDesktopSession(
 
   const isPointerSuppressed = () =>
     !authorized ||
+    reconnecting ||
     disconnected ||
     terminalNotified ||
     viewportHold.isHeld(now()) ||
@@ -416,26 +415,20 @@ export async function startRemoteDesktopSession(
     );
   };
 
-  const cleanupTransportOnly = () => {
-    authorized = false;
-    if (tokenExpiryTimer) {
-      clearTimeout(tokenExpiryTimer);
-      tokenExpiryTimer = null;
-    }
-    if (statsTimer) {
-      clearInterval(statsTimer);
-      statsTimer = null;
-    }
+  const teardownPeerOnly = () => {
     moveThrottler.clear();
     geometryHold.clear();
-    viewportHold.clear();
     heldTracker.clearLocal();
     capsGate.release();
     router.detach();
-    stopLease?.();
-    stopLease = null;
+    clipboardSync.close();
     trickle?.stop();
     trickle = null;
+    try {
+      clipboardChannel?.close();
+    } catch {
+      // ignore
+    }
     try {
       cursorChannel?.close();
     } catch {
@@ -456,10 +449,31 @@ export async function startRemoteDesktopSession(
     } catch {
       // ignore
     }
+    clipboardChannel = null;
     cursorChannel = null;
     inputChannel = null;
     controlChannel = null;
     pc = null;
+  };
+
+  const cleanupAll = () => {
+    authorized = false;
+    reconnecting = false;
+    reconnectMgr.cancel();
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (tokenExpiryTimer) {
+      clearTimeout(tokenExpiryTimer);
+      tokenExpiryTimer = null;
+    }
+    stopStats?.();
+    stopStats = null;
+    stopLease?.();
+    stopLease = null;
+    viewportHold.clear();
+    teardownPeerOnly();
   };
 
   const zeroAuth = () => {
@@ -469,6 +483,241 @@ export async function startRemoteDesktopSession(
     }
   };
 
+  const endWithReason = (reason: string, terminal: boolean) => {
+    if (disconnected || terminalNotified) return;
+    terminalNotified = true;
+    authorized = false;
+    if (terminal) reconnectMgr.markTerminal();
+    releaseHeldInput();
+    cleanupAll();
+    zeroAuth();
+    callbacks.onStateChange('ended', reason);
+    callbacks.onEnded(reason, terminal);
+  };
+
+  const failWithError = (err: Error) => {
+    if (disconnected || terminalNotified) return;
+    terminalNotified = true;
+    authorized = false;
+    cleanupAll();
+    zeroAuth();
+    callbacks.onStateChange('error', err.message);
+    callbacks.onError(err);
+  };
+
+  const scheduleReconnect = async (failedPc: PeerConnectionLike | null) => {
+    if (disconnected || terminalNotified || reconnecting || !auth) return;
+    if (reconnectMgr.isTerminal()) return;
+
+    if (!reconnectMgr.getHasEverConnected()) {
+      const budget = reconnectMgr.recordNeverConnectedFailure();
+      if (budget.exhausted) {
+        let msg = 'Remote desktop WebRTC connection failed before media could start.';
+        if (failedPc) {
+          const summary = await summarizeIcePath(failedPc);
+          msg = iceFailureMessage(classifyIceFailure(summary));
+        }
+        failWithError(new Error(msg));
+        return;
+      }
+    }
+
+    const delay = reconnectMgr.nextAttemptDelayMs();
+    if (delay === null) {
+      failWithError(new Error('Remote desktop connection lost after reconnect attempts.'));
+      return;
+    }
+
+    reconnecting = true;
+    callbacks.onStateChange('reconnecting');
+    releaseHeldInput();
+
+    // Announce reconnect while session is still active BEFORE closing old peer
+    await announceViewerReconnect(auth, 2000, fetchFn);
+    if (disconnected || terminalNotified) return;
+
+    teardownPeerOnly();
+
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (disconnected || terminalNotified || !auth) return;
+      void negotiatePeer(true).catch((err) => {
+        if (err instanceof SessionEndedError) {
+          endWithReason(err.message, true);
+          return;
+        }
+        reconnecting = false;
+        void scheduleReconnect(pc);
+      });
+    }, Math.max(0, Math.round(delay * delayScale)));
+  };
+
+  const negotiatePeer = async (isReconnect: boolean) => {
+    if (!auth || disconnected || terminalNotified) return;
+
+    if (!isReconnect) {
+      callbacks.onStateChange('fetching_ice');
+    }
+    const icePlan = await fetchViewerIceServers(auth, fetchFn, signal);
+    if (signal.aborted || disconnected || terminalNotified) return;
+
+    const currentPc = deps.adapter.createPeerConnection(
+      icePlan.relayOnly
+        ? { iceServers: icePlan.iceServers, iceTransportPolicy: 'relay' }
+        : { iceServers: icePlan.iceServers },
+    );
+    pc = currentPc;
+
+    currentPc.addTransceiver('video', { direction: 'recvonly' });
+    inputChannel = currentPc.createDataChannel('input', {
+      ordered: true,
+      maxRetransmits: 0,
+    });
+    controlChannel = currentPc.createDataChannel('control', { ordered: true });
+    authorized = true;
+
+    attachChannelListener(controlChannel, 'open', () => {
+      if (disconnected || pc !== currentPc || !authorized) return;
+      capsGate.arm();
+      sendControl({ type: 'input_capabilities' });
+      monitorManager.requestList((p) => sendControl(p));
+      sendControl({ type: 'set_cursor_stream', value: 1 });
+      if (desiredMonitorIndex !== null) {
+        monitorManager.switchMonitor(desiredMonitorIndex, (p) => sendControl(p));
+      }
+      if (currentQuality !== 'auto') {
+        applyQualityPreset(currentQuality, sendControl);
+      }
+    });
+
+    attachChannelListener(controlChannel, 'message', (event) => {
+      if (pc !== currentPc) return;
+      const raw = (event as { data?: unknown })?.data;
+      if (typeof raw !== 'string') return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object') return;
+      const msg = parsed as Record<string, unknown>;
+
+      const ending = parseSessionEndingMessage(msg);
+      if (ending) {
+        endWithReason(sessionEndingText(ending), true);
+        return;
+      }
+
+      if (msg.type === 'input_capabilities') {
+        capsGate.apply(msg);
+        const snap = capsGate.snapshot();
+        router.onCapabilities(snap);
+        callbacks.onCapabilitiesChange?.(snap);
+        return;
+      }
+
+      router.onControlMessage(msg);
+
+      if (monitorManager.onControlMessage(msg, (p) => sendControl(p))) {
+        callbacks.onMonitorsChange?.(monitorManager.snapshot());
+      }
+    });
+
+    currentPc.addEventListener?.('datachannel', (event) => {
+      if (pc !== currentPc) return;
+      const ch = (event as { channel?: DataChannelLike })?.channel;
+      if (!ch) return;
+      if (ch.label === 'cursor') {
+        cursorChannel = ch;
+        attachChannelListener(ch, 'message', (msgEvent) => {
+          const raw = (msgEvent as { data?: unknown })?.data;
+          if (typeof raw !== 'string') return;
+          try {
+            const c = JSON.parse(raw) as { x?: unknown; y?: unknown; v?: unknown; s?: unknown };
+            if (typeof c.x === 'number' && typeof c.y === 'number') {
+              callbacks.onRemoteCursor?.({
+                x: c.x,
+                y: c.y,
+                visible: c.v !== 0,
+                shape: typeof c.s === 'string' ? c.s : undefined,
+              });
+            }
+          } catch {
+            // ignore
+          }
+        });
+      } else if (ch.label === 'clipboard') {
+        clipboardChannel = ch;
+        clipboardSync.attachChannel(ch);
+        attachChannelListener(ch, 'message', (msgEvent) => {
+          clipboardSync.onMessage((msgEvent as { data?: unknown })?.data);
+        });
+      }
+    });
+
+    currentPc.addEventListener?.('track', (event) => {
+      if (pc !== currentPc) return;
+      const e = event as {
+        track?: { kind?: string };
+        streams?: MediaStreamLike[];
+      };
+      if (e.track?.kind === 'video' && e.streams && e.streams[0]) {
+        const streamUrl =
+          typeof e.streams[0].toURL === 'function' ? e.streams[0].toURL() : '';
+        if (streamUrl) {
+          callbacks.onRemoteStream(streamUrl);
+        }
+      }
+    });
+
+    const onConnectionState = () => {
+      if (pc !== currentPc || disconnected || terminalNotified) return;
+      const state = currentPc.connectionState ?? currentPc.iceConnectionState;
+      if (state === 'connected') {
+        reconnecting = false;
+        reconnectMgr.markConnected();
+        callbacks.onStateChange('connected');
+      } else if (state === 'failed') {
+        void scheduleReconnect(currentPc);
+      }
+    };
+    currentPc.addEventListener?.('connectionstatechange', onConnectionState);
+    currentPc.addEventListener?.('iceconnectionstatechange', onConnectionState);
+
+    trickle = createIceTrickle(currentPc, auth, fetchFn);
+
+    if (!isReconnect) callbacks.onStateChange('gathering_offer');
+    const offer = await currentPc.createOffer();
+    await currentPc.setLocalDescription(offer);
+    await waitForIceGathering(currentPc, ICE_GATHER_TIMEOUT_MS, signal);
+    if (signal.aborted || disconnected || terminalNotified) return;
+
+    const offerSdp = currentPc.localDescription?.sdp ?? offer.sdp;
+    if (!offerSdp) {
+      throw new Error('Failed to generate local WebRTC SDP offer.');
+    }
+
+    trickle.markOfferSent(offerSdp);
+    if (!isReconnect) callbacks.onStateChange('awaiting_answer');
+    await postViewerOffer(auth, offerSdp, fetchFn, signal);
+
+    const answerSdp = await pollForAnswer(
+      auth,
+      DEFAULT_ANSWER_TIMEOUT_MS,
+      signal,
+      () => callbacks.onStateChange('awaiting_consent'),
+      fetchFn,
+    );
+
+    if (!isReconnect) callbacks.onStateChange('connecting_media');
+    await currentPc.setRemoteDescription(
+      deps.adapter.createSessionDescription({ type: 'answer', sdp: answerSdp }),
+    );
+    trickle.start(answerSdp);
+    reconnecting = false;
+  };
+
   const disconnect = async () => {
     if (disconnected) return;
     if (authorized) {
@@ -476,6 +725,7 @@ export async function startRemoteDesktopSession(
     }
     disconnected = true;
     authorized = false;
+    reconnectMgr.markTerminal();
     abortController.abort();
 
     const activeAuth = auth ? { ...auth } : null;
@@ -483,19 +733,8 @@ export async function startRemoteDesktopSession(
       await endViewerSession(activeAuth, 2000, fetchFn);
     }
 
-    cleanupTransportOnly();
+    cleanupAll();
     zeroAuth();
-  };
-
-  const endWithReason = (reason: string, terminal: boolean) => {
-    if (disconnected || terminalNotified) return;
-    terminalNotified = true;
-    authorized = false;
-    releaseHeldInput();
-    cleanupTransportOnly();
-    zeroAuth();
-    callbacks.onStateChange('ended', reason);
-    callbacks.onEnded(reason, terminal);
   };
 
   const handle: RemoteDesktopSessionHandle = {
@@ -517,7 +756,7 @@ export async function startRemoteDesktopSession(
       router.send({ type: 'mouse_down', x: rx, y: ry, button });
     },
     sendMouseUp(x, y, button) {
-      if (!authorized || disconnected || terminalNotified) return;
+      if (!authorized || reconnecting || disconnected || terminalNotified) return;
       moveThrottler.flush();
       const rx = Math.round(x);
       const ry = Math.round(y);
@@ -547,50 +786,64 @@ export async function startRemoteDesktopSession(
       router.send(payload);
     },
     sendKeyPress(key, modifiers = [], capsLock = false) {
-      if (!authorized || disconnected || terminalNotified) return;
+      if (!authorized || reconnecting || disconnected || terminalNotified) return;
       router.send({ type: 'key_press', key, modifiers, capsLock });
     },
     sendKeyDown(key, modifiers = [], capsLock = false) {
-      if (!authorized || disconnected || terminalNotified) return;
+      if (!authorized || reconnecting || disconnected || terminalNotified) return;
       heldTracker.noteKeyDown(key);
       router.send({ type: 'key_down', key, modifiers, capsLock });
     },
     sendKeyUp(key, modifiers = [], capsLock = false) {
-      if (!authorized || disconnected || terminalNotified) return;
+      if (!authorized || reconnecting || disconnected || terminalNotified) return;
       heldTracker.noteKeyUp(key);
       router.send({ type: 'key_up', key, modifiers, capsLock });
     },
     sendTypeText(text) {
-      if (!authorized || !capsGate.supportsTypeText()) return false;
+      if (!authorized || reconnecting || !capsGate.supportsTypeText()) return false;
       return sendControl({ type: 'type_text', text });
     },
     sendSas() {
-      sendControl({ type: 'send_sas' });
+      if (!reconnecting) sendControl({ type: 'send_sas' });
     },
     lockWorkstation() {
-      sendControl({ type: 'lock_workstation' });
+      if (!reconnecting) sendControl({ type: 'lock_workstation' });
     },
     releaseHeldInput,
     switchMonitor(index) {
-      if (!authorized) return;
+      if (!authorized || reconnecting) return;
+      desiredMonitorIndex = index;
       releaseHeldInput();
-      monitorManager.switchMonitor(index, (p) => {
-        sendControl(p);
-      });
+      monitorManager.switchMonitor(index, (p) => sendControl(p));
     },
     refreshMonitors() {
-      if (!authorized) return;
-      monitorManager.requestList((p) => {
-        sendControl(p);
-      });
+      if (!authorized || reconnecting) return;
+      monitorManager.requestList((p) => sendControl(p));
     },
     noteVideoDimensions(width, height) {
       monitorManager.noteVideoDimensions(width, height);
       callbacks.onMonitorsChange?.(monitorManager.snapshot());
     },
+    setQualityPreset(preset) {
+      currentQuality = preset;
+      if (!reconnecting) {
+        applyQualityPreset(preset, sendControl);
+      }
+    },
+    requestKeyframe() {
+      if (!reconnecting) sendKeyframeRequest(sendControl);
+    },
+    getClipboardState: () => clipboardSync.getState() ?? INITIAL_CLIPBOARD_POLICY,
+    takeRemoteClipboardText: () => clipboardSync.takeRemoteText(),
+    pasteClipboardText: (text) => clipboardSync.sendTextToRemote(text),
+    triggerReconnect() {
+      if (!reconnecting && !disconnected && !terminalNotified && auth) {
+        void scheduleReconnect(pc);
+      }
+    },
     onGeometryTransition(durationMs) {
       viewportHold.trigger(now(), durationMs);
-      if (authorized) {
+      if (authorized && !reconnecting) {
         releaseHeldInput();
       }
     },
@@ -628,161 +881,6 @@ export async function startRemoteDesktopSession(
       endWithReason('Your viewer session token expired.', true);
     }, ttlMs);
 
-    callbacks.onStateChange('fetching_ice');
-    const icePlan = await fetchViewerIceServers(auth, fetchFn, signal);
-    if (signal.aborted) {
-      await disconnect();
-      throw new SessionEndedError('Connection cancelled.');
-    }
-
-    pc = deps.adapter.createPeerConnection(
-      icePlan.relayOnly
-        ? { iceServers: icePlan.iceServers, iceTransportPolicy: 'relay' }
-        : { iceServers: icePlan.iceServers },
-    );
-
-    pc.addTransceiver('video', { direction: 'recvonly' });
-    inputChannel = pc.createDataChannel('input', { ordered: true, maxRetransmits: 0 });
-    controlChannel = pc.createDataChannel('control', { ordered: true });
-    authorized = true;
-
-    attachChannelListener(controlChannel, 'open', () => {
-      if (disconnected || !authorized) return;
-      capsGate.arm();
-      sendControl({ type: 'input_capabilities' });
-      monitorManager.requestList((p) => {
-        sendControl(p);
-      });
-      sendControl({ type: 'set_cursor_stream', value: 1 });
-    });
-
-    attachChannelListener(controlChannel, 'message', (event) => {
-      const raw = (event as { data?: unknown })?.data;
-      if (typeof raw !== 'string') return;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        return;
-      }
-      if (!parsed || typeof parsed !== 'object') return;
-      const msg = parsed as Record<string, unknown>;
-
-      const ending = parseSessionEndingMessage(msg);
-      if (ending) {
-        endWithReason(sessionEndingText(ending), true);
-        return;
-      }
-
-      if (msg.type === 'input_capabilities') {
-        capsGate.apply(msg);
-        const snap = capsGate.snapshot();
-        router.onCapabilities(snap);
-        callbacks.onCapabilitiesChange?.(snap);
-        return;
-      }
-
-      router.onControlMessage(msg);
-
-      if (monitorManager.onControlMessage(msg, (p) => sendControl(p))) {
-        callbacks.onMonitorsChange?.(monitorManager.snapshot());
-      }
-    });
-
-    pc.addEventListener?.('datachannel', (event) => {
-      const ch = (event as { channel?: DataChannelLike })?.channel;
-      if (!ch) return;
-      if (ch.label === 'cursor') {
-        cursorChannel = ch;
-        attachChannelListener(ch, 'message', (msgEvent) => {
-          const raw = (msgEvent as { data?: unknown })?.data;
-          if (typeof raw !== 'string') return;
-          try {
-            const c = JSON.parse(raw) as { x?: unknown; y?: unknown; v?: unknown; s?: unknown };
-            if (typeof c.x === 'number' && typeof c.y === 'number') {
-              callbacks.onRemoteCursor?.({
-                x: c.x,
-                y: c.y,
-                visible: c.v !== 0,
-                shape: typeof c.s === 'string' ? c.s : undefined,
-              });
-            }
-          } catch {
-            // ignore malformed cursor packet
-          }
-        });
-      }
-    });
-
-    pc.addEventListener?.('track', (event) => {
-      const e = event as {
-        track?: { kind?: string };
-        streams?: MediaStreamLike[];
-      };
-      if (e.track?.kind === 'video' && e.streams && e.streams[0]) {
-        const streamUrl =
-          typeof e.streams[0].toURL === 'function' ? e.streams[0].toURL() : '';
-        if (streamUrl) {
-          callbacks.onRemoteStream(streamUrl);
-        }
-      }
-    });
-
-    const onConnectionState = () => {
-      if (!pc || disconnected) return;
-      const state = pc.connectionState ?? pc.iceConnectionState;
-      if (state === 'connected') {
-        const connectedAt = now();
-        if (metrics.connectedAt === null) {
-          metrics = {
-            ...metrics,
-            connectedAt,
-            connectDurationMs: connectedAt - connectStartedAt,
-          };
-          callbacks.onMetricsUpdate?.(metrics);
-        }
-        callbacks.onStateChange('connected');
-      } else if (state === 'failed') {
-        endWithReason('WebRTC connection failed.', false);
-      }
-    };
-    pc.addEventListener?.('connectionstatechange', onConnectionState);
-    pc.addEventListener?.('iceconnectionstatechange', onConnectionState);
-
-    trickle = createIceTrickle(pc, auth, fetchFn);
-
-    callbacks.onStateChange('gathering_offer');
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await waitForIceGathering(pc, ICE_GATHER_TIMEOUT_MS, signal);
-    if (signal.aborted) {
-      await disconnect();
-      throw new SessionEndedError('Connection cancelled.');
-    }
-
-    const offerSdp = pc.localDescription?.sdp ?? offer.sdp;
-    if (!offerSdp) {
-      throw new Error('Failed to generate local WebRTC SDP offer.');
-    }
-
-    trickle.markOfferSent(offerSdp);
-    callbacks.onStateChange('awaiting_answer');
-    await postViewerOffer(auth, offerSdp, fetchFn, signal);
-
-    const answerSdp = await pollForAnswer(
-      auth,
-      DEFAULT_ANSWER_TIMEOUT_MS,
-      signal,
-      () => callbacks.onStateChange('awaiting_consent'),
-      fetchFn,
-    );
-
-    callbacks.onStateChange('connecting_media');
-    await pc.setRemoteDescription(
-      deps.adapter.createSessionDescription({ type: 'answer', sdp: answerSdp }),
-    );
-    trickle.start(answerSdp);
-
     stopLease = startRevocationLeaseRenewal(
       {
         apiUrl: auth.apiUrl,
@@ -796,58 +894,19 @@ export async function startRemoteDesktopSession(
       { fetchFn, now },
     );
 
-    if (typeof pc.getStats === 'function') {
-      statsTimer = setInterval(() => {
-        if (!pc?.getStats || disconnected) return;
-        void pc
-          .getStats()
-          .then((raw) => {
-            const rows: Array<Record<string, unknown>> = Array.isArray(raw)
-              ? raw
-              : Array.from(raw.values());
-            const pairType = extractCandidatePairType(rows);
-            let fps = metrics.fps;
-            let rttMs = metrics.rttMs;
-            let kbps = metrics.kbps;
+    stopStats = createStatsReporter({
+      getConnection: () => (pc ? { pc, controlChannel } : null),
+      connectStartedAt,
+      onMetrics: (m) => callbacks.onMetricsUpdate?.(m),
+      now,
+    });
 
-            for (const row of rows) {
-              if (row.type === 'inbound-rtp' && row.kind === 'video') {
-                if (typeof row.framesPerSecond === 'number') {
-                  fps = Math.round(row.framesPerSecond);
-                }
-                if (typeof row.bytesReceived === 'number') {
-                  const ts = now();
-                  if (prevBytesReceived !== null && prevStatsAt !== null && ts > prevStatsAt) {
-                    const dtSec = (ts - prevStatsAt) / 1000;
-                    kbps = Math.round(
-                      ((row.bytesReceived - prevBytesReceived) * 8) / dtSec / 1000,
-                    );
-                  }
-                  prevBytesReceived = row.bytesReceived;
-                  prevStatsAt = ts;
-                }
-              } else if (
-                row.type === 'candidate-pair' &&
-                (row.state === 'succeeded' || row.nominated === true) &&
-                typeof row.currentRoundTripTime === 'number'
-              ) {
-                rttMs = Math.round(row.currentRoundTripTime * 1000);
-              }
-            }
-
-            metrics = { ...metrics, iceCandidatePairType: pairType, fps, rttMs, kbps };
-            callbacks.onMetricsUpdate?.(metrics);
-          })
-          .catch(() => {
-            // ignore stats read failures
-          });
-      }, STATS_POLL_INTERVAL_MS);
-    }
-
+    await negotiatePeer(false);
     return handle;
   } catch (err) {
     if (err instanceof SessionEndedError && !disconnected) {
-      cleanupTransportOnly();
+      reconnectMgr.markTerminal();
+      cleanupAll();
       zeroAuth();
       callbacks.onStateChange('ended', err.message);
       callbacks.onEnded(err.message, true);

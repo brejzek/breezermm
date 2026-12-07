@@ -1,5 +1,10 @@
+import {
+  type ClipboardPolicyState,
+  INITIAL_CLIPBOARD_POLICY,
+} from './clipboardSync';
 import type { InputCapabilitiesSnapshot } from './inputCapabilities';
 import type { MonitorStateSnapshot } from './monitorManager';
+import type { QualityPreset } from './qualityManager';
 import type {
   ConnectionMetrics,
   RemoteSessionState,
@@ -16,10 +21,11 @@ import {
  * Independent remote desktop session owner that lives outside React component
  * mount/unmount lifecycles.
  *
- * Ensures that responsive layout changes (iPhone Duo fold/unfold, iPad Split
- * View / Stage Manager resizing, portrait/landscape rotation) never recreate or
- * destroy the active WebRTC PeerConnection, Viewer JWT, sessionId, revocation
- * lease, selected monitor, or user-selected input mode.
+ * Phase 3 hardening:
+ *  - Prevents duplicate sessions when `ensureSession` is called concurrently
+ *    for the same `deviceId` (`inFlightStart`).
+ *  - Isolates device switches (disconnecting any prior device's session).
+ *  - Tracks clipboard policy & quality preset across layout/reconnect cycles.
  */
 
 export type InputMode = 'trackpad' | 'direct';
@@ -32,6 +38,8 @@ export interface RemoteControllerSnapshot {
   metrics: ConnectionMetrics | null;
   monitors: MonitorStateSnapshot;
   capabilities: InputCapabilitiesSnapshot | null;
+  clipboard: ClipboardPolicyState;
+  qualityPreset: QualityPreset;
   remoteCursor: RemoteCursorState | null;
   notice: string | null;
   errorMessage: string | null;
@@ -59,6 +67,8 @@ function initialSnapshot(): RemoteControllerSnapshot {
     metrics: null,
     monitors: EMPTY_MONITORS,
     capabilities: null,
+    clipboard: { ...INITIAL_CLIPBOARD_POLICY },
+    qualityPreset: 'auto',
     remoteCursor: null,
     notice: null,
     errorMessage: null,
@@ -76,6 +86,7 @@ export class RemoteSessionController {
   private handle: RemoteDesktopSessionHandle | null = null;
   private listeners = new Set<(snap: RemoteControllerSnapshot) => void>();
   private generation = 0;
+  private inFlightStart: { deviceId: string; promise: Promise<void> } | null = null;
 
   getSnapshot(): RemoteControllerSnapshot {
     return this.snap;
@@ -105,6 +116,10 @@ export class RemoteSessionController {
     defaultInputMode: InputMode,
     deps: StartRemoteDesktopDeps,
   ): Promise<void> {
+    if (this.inFlightStart?.deviceId === deviceId) {
+      return this.inFlightStart.promise;
+    }
+
     if (
       this.handle &&
       this.snap.deviceId === deviceId &&
@@ -114,7 +129,7 @@ export class RemoteSessionController {
       return;
     }
 
-    await this.startNewSession(deviceId, deviceName, defaultInputMode, deps);
+    return this.startNewSession(deviceId, deviceName, defaultInputMode, deps);
   }
 
   async startNewSession(
@@ -123,91 +138,110 @@ export class RemoteSessionController {
     defaultInputMode: InputMode,
     deps: StartRemoteDesktopDeps,
   ): Promise<void> {
-    const prev = this.handle;
-    this.handle = null;
-    if (prev) {
-      await prev.disconnect();
-    }
-
     const gen = ++this.generation;
-    const preserveMode = this.snap.inputModeUserSelected;
-    this.emit({
-      deviceId,
-      deviceName,
-      sessionState: 'creating_session',
-      streamUrl: null,
-      metrics: null,
-      monitors: EMPTY_MONITORS,
-      capabilities: null,
-      remoteCursor: null,
-      notice: null,
-      errorMessage: null,
-      isTerminalEnd: false,
-      inputMode: preserveMode ? this.snap.inputMode : defaultInputMode,
-      dragLocked: false,
+    const run = async () => {
+      const prev = this.handle;
+      this.handle = null;
+      if (prev) {
+        await prev.disconnect();
+      }
+      if (gen !== this.generation) return;
+
+      const preserveMode = this.snap.inputModeUserSelected;
+      this.emit({
+        deviceId,
+        deviceName,
+        sessionState: 'creating_session',
+        streamUrl: null,
+        metrics: null,
+        monitors: EMPTY_MONITORS,
+        capabilities: null,
+        clipboard: { ...INITIAL_CLIPBOARD_POLICY },
+        remoteCursor: null,
+        notice: null,
+        errorMessage: null,
+        isTerminalEnd: false,
+        inputMode: preserveMode ? this.snap.inputMode : defaultInputMode,
+        dragLocked: false,
+      });
+
+      const handle = await startRemoteDesktopSession(
+        deviceId,
+        {
+          onStateChange: (next) => {
+            if (gen !== this.generation) return;
+            this.emit({ sessionState: next });
+          },
+          onRemoteStream: (url) => {
+            if (gen !== this.generation) return;
+            this.emit({ streamUrl: url });
+          },
+          onMetricsUpdate: (metrics) => {
+            if (gen !== this.generation) return;
+            this.emit({ metrics });
+          },
+          onMonitorsChange: (monitors) => {
+            if (gen !== this.generation) return;
+            this.emit({ monitors });
+          },
+          onCapabilitiesChange: (capabilities) => {
+            if (gen !== this.generation) return;
+            this.emit({ capabilities });
+          },
+          onClipboardChange: (clipboard) => {
+            if (gen !== this.generation) return;
+            this.emit({ clipboard });
+          },
+          onRemoteCursor: (remoteCursor) => {
+            if (gen !== this.generation) return;
+            this.emit({ remoteCursor });
+          },
+          onNotice: (notice) => {
+            if (gen !== this.generation) return;
+            this.emit({ notice });
+          },
+          onEnded: (reason, terminal) => {
+            if (gen !== this.generation) return;
+            this.emit({
+              streamUrl: null,
+              errorMessage: reason,
+              isTerminalEnd: terminal,
+              sessionState: 'ended',
+              dragLocked: false,
+            });
+          },
+          onError: (err) => {
+            if (gen !== this.generation) return;
+            const isTerminal = (err as SessionEndedError).name === 'SessionEndedError';
+            this.emit({
+              streamUrl: null,
+              errorMessage: err.message,
+              isTerminalEnd: isTerminal,
+              sessionState: 'error',
+              dragLocked: false,
+            });
+          },
+        },
+        deps,
+      );
+
+      if (gen !== this.generation) {
+        await handle.disconnect();
+        return;
+      }
+      this.handle = handle;
+      if (this.snap.qualityPreset !== 'auto') {
+        handle.setQualityPreset(this.snap.qualityPreset);
+      }
+    };
+
+    const promise = run().finally(() => {
+      if (this.inFlightStart?.promise === promise) {
+        this.inFlightStart = null;
+      }
     });
-
-    const handle = await startRemoteDesktopSession(
-      deviceId,
-      {
-        onStateChange: (next) => {
-          if (gen !== this.generation) return;
-          this.emit({ sessionState: next });
-        },
-        onRemoteStream: (url) => {
-          if (gen !== this.generation) return;
-          this.emit({ streamUrl: url });
-        },
-        onMetricsUpdate: (metrics) => {
-          if (gen !== this.generation) return;
-          this.emit({ metrics });
-        },
-        onMonitorsChange: (monitors) => {
-          if (gen !== this.generation) return;
-          this.emit({ monitors });
-        },
-        onCapabilitiesChange: (capabilities) => {
-          if (gen !== this.generation) return;
-          this.emit({ capabilities });
-        },
-        onRemoteCursor: (remoteCursor) => {
-          if (gen !== this.generation) return;
-          this.emit({ remoteCursor });
-        },
-        onNotice: (notice) => {
-          if (gen !== this.generation) return;
-          this.emit({ notice });
-        },
-        onEnded: (reason, terminal) => {
-          if (gen !== this.generation) return;
-          this.emit({
-            streamUrl: null,
-            errorMessage: reason,
-            isTerminalEnd: terminal,
-            sessionState: 'ended',
-            dragLocked: false,
-          });
-        },
-        onError: (err) => {
-          if (gen !== this.generation) return;
-          const isTerminal = (err as SessionEndedError).name === 'SessionEndedError';
-          this.emit({
-            streamUrl: null,
-            errorMessage: err.message,
-            isTerminalEnd: isTerminal,
-            sessionState: 'error',
-            dragLocked: false,
-          });
-        },
-      },
-      deps,
-    );
-
-    if (gen !== this.generation) {
-      await handle.disconnect();
-      return;
-    }
-    this.handle = handle;
+    this.inFlightStart = { deviceId, promise };
+    return promise;
   }
 
   applyDefaultInputModeIfUnset(mode: InputMode): void {
@@ -229,8 +263,23 @@ export class RemoteSessionController {
     this.emit({ dedicatedTrackpadVisible: visible });
   }
 
+  setQualityPreset(preset: QualityPreset): void {
+    this.emit({ qualityPreset: preset });
+    this.handle?.setQualityPreset(preset);
+  }
+
   setPointerSensitivity(sensitivity: number): void {
     this.emit({ pointerSensitivity: Math.max(0.4, Math.min(3.0, sensitivity)) });
+  }
+
+  onNetworkChanged(isConnected: boolean): void {
+    if (
+      isConnected &&
+      this.handle &&
+      this.snap.sessionState === 'connected'
+    ) {
+      this.handle.triggerReconnect();
+    }
   }
 
   clearNotice(): void {
@@ -249,6 +298,7 @@ export class RemoteSessionController {
 
   async disconnect(): Promise<void> {
     this.generation += 1;
+    this.inFlightStart = null;
     const current = this.handle;
     this.handle = null;
     if (current) {

@@ -22,6 +22,7 @@ import {
   setOnboardingCompleted,
 } from '../services/onboarding';
 import { ensureApproverDevice } from '../services/approverDevice';
+import { remoteSessionController } from '../services/remote/remoteSessionController';
 import { AuthNavigator } from './AuthNavigator';
 import { MainNavigator } from './MainNavigator';
 import { ApprovalGate } from './ApprovalGate';
@@ -69,6 +70,12 @@ export function RootNavigator() {
   // crashes after logout are not falsely attributed to the previous account.
   // PostHog identify/reset mirror this so analytics events join the right
   // person on the server side.
+  useEffect(() => {
+    if (!token) {
+      void remoteSessionController.disconnect();
+    }
+  }, [token]);
+
   useEffect(() => {
     if (user) {
       Sentry.setUser({ id: user.id, email: user.email });

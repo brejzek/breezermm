@@ -318,6 +318,32 @@ export async function postViewerIceCandidate(
 }
 
 /**
+ * Tell the API a viewer reconnect is starting before closing the old peer,
+ * arming the server's 20s reconnect grace window instead of treating the
+ * agent's peer-drop report as a terminal disconnect.
+ */
+export async function announceViewerReconnect(
+  auth: RemoteDesktopSessionAuth,
+  timeoutMs = 2000,
+  fetchFn: FetchLike = fetch,
+): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    await viewerFetch(
+      auth,
+      `/api/v1/desktop-ws/${encodeURIComponent(auth.sessionId)}/viewer/ice-servers`,
+      { signal: controller.signal },
+      fetchFn,
+    );
+  } catch {
+    // Best-effort; reconnect proceeds and surfaces any real session end.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Best-effort bounded hang-up notification so the API records `operator_ended`
  * instead of `peer_disconnected` before the RTCPeerConnection closes.
  */

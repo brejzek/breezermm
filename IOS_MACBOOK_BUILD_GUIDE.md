@@ -3,6 +3,7 @@
 **Branches:**
 - Phase 1 (view-only checkpoint): `feature/ios-remote-desktop`
 - Phase 2 (interactive input & adaptive layouts): `feature/ios-remote-input`
+- Phase 3 (reconnection, clipboard & quality): `feature/ios-remote-reliability`
 
 **Target Production Server:** `https://breezermm.bmrsystems.net` (Breeze `v0.131.0`, TURN enabled)  
 **Scope:** iOS & iPadOS remote desktop (`apps/mobile`)
@@ -11,8 +12,9 @@
 
 ## 0. Independent Phase 1 vs. Phase 2 Verification Order
 
-1. **Verify Phase 1 first** (`git checkout feature/ios-remote-desktop`) to confirm `expo prebuild --platform ios --clean`, Xcode compilation, live H.264 decoding, Direct LAN WebRTC, and cellular TURN relay work end-to-end before testing Phase 2 interactive controls.
-2. **Verify Phase 2 next** (`git checkout feature/ios-remote-input`), re-run `pnpm --filter breeze-mobile... install` and `npx expo prebuild --platform ios --clean`, and execute Section 11 below.
+1. **Verify Phase 1 first** (`git checkout feature/ios-remote-desktop`) to confirm `expo prebuild --platform ios --clean`, Xcode compilation, live H.264 decoding, Direct LAN WebRTC, and cellular TURN relay work end-to-end.
+2. **Verify Phase 2 next** (`git checkout feature/ios-remote-input`) to confirm interactive trackpad, direct touch, zoom/pan, keyboard, multi-monitor, and adaptive layouts (Section 11).
+3. **Verify Phase 3 last** (`git checkout feature/ios-remote-reliability`), re-run `pnpm --filter breeze-mobile... install` and `npx expo prebuild --platform ios --clean`, and execute Section 12 below.
 
 ---
 
@@ -208,3 +210,21 @@ Run these checks on `feature/ios-remote-input` after Phase 1 live video is confi
    - On a multi-display workstation, open the Monitor Picker, verify monitor names/dimensions/Primary badge, switch monitors, and confirm coordinates align accurately after `monitor_switched`.
 5. **Security & Backgrounding:**
    - Background the app mid-drag or with a modifier latched → verify held keys/buttons are released and the video stream is hidden behind the privacy shield in the iOS App Switcher.
+
+---
+
+## 12. Phase 3 Physical-Device Verification Matrix (`feature/ios-remote-reliability`)
+
+Run these checks on `feature/ios-remote-reliability`:
+
+1. **Automatic Reconnection (Wi-Fi ↔ Cellular Handoff):**
+   - Connect over Wi-Fi, then toggle Wi-Fi off on the iPhone so it switches to 5G/LTE.
+   - Verify the **Reconnecting… Input paused** banner appears, remote input is suppressed, and the stream resumes on the **same session ID** within the 20s server grace window without creating a duplicate session in Breeze Session History.
+2. **Clipboard Synchronization v2:**
+   - Copy text on the remote workstation → tap **Copy** in the mobile toolbar → verify text pastes into iOS Notes.
+   - Copy text on the iPhone → tap **Paste** in the mobile toolbar → verify text arrives on the remote workstation.
+   - Verify **Copy** / **Paste** buttons are hidden when disabled by org/agent clipboard policy.
+3. **Connection Quality & ABR:**
+   - Cycle **Qual** (`Auto` → `Cellular` → `Balanced` → `High`) and tap **Keyframe** → verify HUD displays `DIRECT`/`TURN`, `FPS`, `RTT`, and `% loss`.
+4. **Revocation & Logout Cleanup:**
+   - End/revoke the session from the Breeze web dashboard mid-session → verify mobile terminates cleanly without attempting to reconnect.

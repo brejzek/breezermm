@@ -7,7 +7,9 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
+import { classifyLayoutTier, getAdaptiveContainerMaxWidth } from '../../lib/adaptiveLayout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -90,6 +92,8 @@ function DeviceRow({ device, onPress }: { device: Device; onPress: () => void })
  */
 export function DevicesListScreen() {
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const maxContentWidth = getAdaptiveContainerMaxWidth(classifyLayoutTier(width, height));
   const navigation = useNavigation<Nav>();
   const route = useRoute<ScreenRoute>();
   const orgId = route.params?.orgId ?? null;
@@ -154,6 +158,14 @@ export function DevicesListScreen() {
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + spacing['2'] }]}>
+      <View
+        style={[
+          { flex: 1 },
+          maxContentWidth
+            ? { maxWidth: maxContentWidth, width: '100%', alignSelf: 'center' }
+            : undefined,
+        ]}
+      >
       <Text style={styles.title}>{orgName ?? 'Devices'}</Text>
 
       <TextInput
@@ -209,6 +221,7 @@ export function DevicesListScreen() {
           )
         }
       />
+      </View>
     </View>
   );
 }

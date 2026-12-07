@@ -18,11 +18,14 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RTCView } from 'react-native-webrtc';
+import NetInfo from '@react-native-community/netinfo';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
 import * as ScreenOrientation from 'expo-screen-orientation';
 
 import { Spinner } from '../../components/Spinner';
+import { useToast } from '../../components/toast/ToastHost';
 import {
   clampToolbarPosition,
   classifyLayoutTier,
@@ -39,6 +42,7 @@ import {
   createInitialModifiers,
   toggleModifier,
 } from '../../services/remote/modifierState';
+import type { QualityPreset } from '../../services/remote/qualityManager';
 import {
   type RemoteControllerSnapshot,
   remoteSessionController,
@@ -82,6 +86,8 @@ function statusLabel(state: RemoteSessionState, deviceName: string): string {
       return 'Negotiating H.264 video stream…';
     case 'connected':
       return 'Connected';
+    case 'reconnecting':
+      return 'Reconnecting…';
     case 'ended':
       return 'Session ended';
     case 'error':
@@ -95,6 +101,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   useKeepAwake();
 
   const { device } = route.params;
+  const toast = useToast();
   const windowDims = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const tier = classifyLayoutTier(windowDims.width, windowDims.height);
@@ -192,6 +199,24 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
       showSub.remove();
       hideSub.remove();
     };
+  }, []);
+
+  // Trigger clean reconnection on network interface transitions (Wi-Fi <-> cellular)
+  const prevNetTypeRef = useRef<string | null>(null);
+  useEffect(() => {
+    const unsub = NetInfo.addEventListener((state) => {
+      const nextType = state.type;
+      const connected = state.isConnected !== false;
+      if (
+        prevNetTypeRef.current !== null &&
+        prevNetTypeRef.current !== nextType &&
+        connected
+      ) {
+        remoteSessionController.onNetworkChanged(true);
+      }
+      prevNetTypeRef.current = nextType;
+    });
+    return () => unsub();
   }, []);
 
   // Clamp toolbar inside safe areas on window/insets changes
@@ -605,6 +630,32 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
         </View>
       ) : null}
 
+      {/* Reconnecting Non-Blocking Banner */}
+      {snap.sessionState === 'reconnecting' && !isBackgroundProtected ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            bottom: insets.bottom + 24,
+            alignSelf: 'center',
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: spacing[2],
+            paddingHorizontal: spacing[4],
+            paddingVertical: spacing[2],
+            borderRadius: radii.full,
+            backgroundColor: 'rgba(18, 18, 22, 0.9)',
+            borderWidth: 1,
+            borderColor: palette.warning.base,
+          }}
+        >
+          <Spinner size={14} color={palette.warning.base} />
+          <Text style={[type.bodyMd, { color: '#fff', fontSize: 13 }]}>
+            Reconnecting… Input paused
+          </Text>
+        </View>
+      ) : null}
+
       {/* Floating Repositionable HUD */}
       {!showFailureCard && !isBackgroundProtected ? (
         <FloatingToolbar
@@ -620,6 +671,8 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
           dedicatedTrackpadVisible={snap.dedicatedTrackpadVisible}
           monitorCount={snap.monitors.monitors.length}
           activeMonitorIndex={snap.monitors.activeIndex}
+          clipboard={snap.clipboard}
+          qualityPreset={snap.qualityPreset}
           metrics={snap.metrics}
           zoomScale={transform.scale}
           onToggleInputMode={() =>
@@ -631,6 +684,45 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
           onToggleKeyboard={() => setKeyboardOpen((v) => !v)}
           onToggleSpecialKeys={() => setSpecialKeysOpen((v) => !v)}
           onOpenMonitorPicker={() => setMonitorPickerOpen(true)}
+          onCopyFromRemote={() => {
+            const handle = remoteSessionController.getHandle();
+            if (!handle) return;
+            try {
+              const text = handle.takeRemoteClipboardText();
+              void Clipboard.setStringAsync(text).then(() => {
+                toast.show({ kind: 'success', text: 'Copied remote clipboard to device.' });
+              });
+            } catch (err) {
+              toast.show({
+                kind: 'error',
+                text: err instanceof Error ? err.message : 'Unable to copy remote clipboard.',
+              });
+            }
+          }}
+          onPasteToRemote={() => {
+            const handle = remoteSessionController.getHandle();
+            if (!handle) return;
+            void Clipboard.getStringAsync()
+              .then((text) => handle.pasteClipboardText(text))
+              .then(() => {
+                toast.show({ kind: 'success', text: 'Pasted device clipboard to remote.' });
+              })
+              .catch((err: unknown) => {
+                toast.show({
+                  kind: 'error',
+                  text: err instanceof Error ? err.message : 'Unable to paste to remote.',
+                });
+              });
+          }}
+          onCycleQuality={() => {
+            const order: QualityPreset[] = ['auto', 'cellular', 'balanced', 'high'];
+            const idx = order.indexOf(snap.qualityPreset);
+            const next = order[(idx + 1) % order.length];
+            remoteSessionController.setQualityPreset(next);
+          }}
+          onRequestKeyframe={() => {
+            remoteSessionController.getHandle()?.requestKeyframe();
+          }}
           onToggleDedicatedTrackpad={() =>
             remoteSessionController.setDedicatedTrackpadVisible(
               !snap.dedicatedTrackpadVisible,

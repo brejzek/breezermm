@@ -37,6 +37,7 @@ export type RemoteSessionState =
   | 'awaiting_consent'
   | 'connecting_media'
   | 'connected'
+  | 'reconnecting'
   | 'ended'
   | 'error';
 
@@ -50,6 +51,7 @@ export interface ConnectionMetrics {
   fps: number | null;
   rttMs: number | null;
   kbps: number | null;
+  lossPct?: number | null;
 }
 
 export const RELAY_REQUIRED_MESSAGE =

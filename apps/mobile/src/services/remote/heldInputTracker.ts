@@ -62,25 +62,30 @@ export class HeldInputTracker {
     sendControl: ((payload: Record<string, unknown>) => void) | null,
     releaseHeldOnRequest: boolean,
   ): void {
-    for (const button of Array.from(this.heldButtons)) {
-      router.send({
-        type: 'mouse_up',
-        x: this.lastPointerX,
-        y: this.lastPointerY,
-        button,
-      });
-    }
-    for (const key of Array.from(this.heldKeys)) {
-      router.send({
-        type: 'key_up',
-        key,
-        capsLock: false,
-      });
-    }
-    this.clearLocal();
-    router.resetHeld();
-    if (releaseHeldOnRequest && sendControl) {
-      sendControl({ type: 'release_held_input' });
+    try {
+      for (const button of Array.from(this.heldButtons)) {
+        const res = router.send({
+          type: 'mouse_up',
+          x: this.lastPointerX,
+          y: this.lastPointerY,
+          button,
+        });
+        if (res === 'unavailable') break;
+      }
+      for (const key of Array.from(this.heldKeys)) {
+        const res = router.send({
+          type: 'key_up',
+          key,
+          capsLock: false,
+        });
+        if (res === 'unavailable') break;
+      }
+      router.resetHeld();
+      if (releaseHeldOnRequest && sendControl) {
+        sendControl({ type: 'release_held_input' });
+      }
+    } finally {
+      this.clearLocal();
     }
   }
 }
