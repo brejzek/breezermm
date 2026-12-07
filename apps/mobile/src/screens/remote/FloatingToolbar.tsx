@@ -1,0 +1,349 @@
+import { useState } from 'react';
+import {
+  PanResponder,
+  Pressable,
+  Text,
+  View,
+  useColorScheme,
+} from 'react-native';
+
+import type { AdaptiveLayoutTier, Point2D, SafeAreaInsetsLike, Size2D } from '../../lib/adaptiveLayout';
+import { clampToolbarPosition } from '../../lib/adaptiveLayout';
+import type { InputMode } from '../../services/remote/remoteSessionController';
+import type { ConnectionMetrics } from '../../services/remote/types';
+import { palette, radii, spacing, type } from '../../theme';
+
+interface Props {
+  tier: AdaptiveLayoutTier;
+  position: Point2D;
+  viewport: Size2D;
+  insets: SafeAreaInsetsLike;
+  onPositionChange: (next: Point2D) => void;
+  deviceName: string;
+  inputMode: InputMode;
+  dragLocked: boolean;
+  keyboardOpen: boolean;
+  dedicatedTrackpadVisible: boolean;
+  monitorCount: number;
+  activeMonitorIndex: number;
+  metrics: ConnectionMetrics | null;
+  zoomScale: number;
+  onToggleInputMode: () => void;
+  onToggleDragLock: () => void;
+  onToggleKeyboard: () => void;
+  onToggleSpecialKeys: () => void;
+  onOpenMonitorPicker: () => void;
+  onToggleDedicatedTrackpad: () => void;
+  onResetZoom: () => void;
+  onDisconnect: () => void;
+}
+
+export function FloatingToolbar({
+  tier,
+  position,
+  viewport,
+  insets,
+  onPositionChange,
+  deviceName,
+  inputMode,
+  dragLocked,
+  keyboardOpen,
+  dedicatedTrackpadVisible,
+  monitorCount,
+  activeMonitorIndex,
+  metrics,
+  zoomScale,
+  onToggleInputMode,
+  onToggleDragLock,
+  onToggleKeyboard,
+  onToggleSpecialKeys,
+  onOpenMonitorPicker,
+  onToggleDedicatedTrackpad,
+  onResetZoom,
+  onDisconnect,
+}: Props) {
+  const scheme = useColorScheme();
+  const isDark = scheme !== 'light';
+  const [collapsed, setCollapsed] = useState(false);
+  const [size, setSize] = useState<Size2D>({ width: 280, height: 52 });
+
+  const bg = isDark ? 'rgba(18, 18, 22, 0.92)' : 'rgba(248, 248, 250, 0.94)';
+  const border = isDark ? palette.dark.border : 'rgba(0, 0, 0, 0.14)';
+  const textHi = isDark ? '#F5F5F7' : '#111114';
+  const textLo = isDark ? '#9A9AA4' : '#5E5E68';
+  const chipBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
+  const activeBg = palette.brand.base;
+
+  const panResponder = PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
+    onPanResponderMove: (_, g) => {
+      onPositionChange(
+        clampToolbarPosition(
+          { x: position.x + g.dx, y: position.y + g.dy },
+          size,
+          viewport,
+          insets,
+        ),
+      );
+    },
+  });
+
+  const qualityLabel = metrics
+    ? [
+        metrics.iceCandidatePairType === 'relay'
+          ? 'TURN'
+          : metrics.iceCandidatePairType === 'direct'
+            ? 'DIRECT'
+            : null,
+        metrics.fps !== null ? `${metrics.fps}fps` : null,
+        metrics.rttMs !== null ? `${metrics.rttMs}ms` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : 'Connecting';
+
+  if (collapsed) {
+    return (
+      <View
+        onLayout={(e) => setSize(e.nativeEvent.layout)}
+        style={{
+          position: 'absolute',
+          left: position.x,
+          top: position.y,
+          flexDirection: 'row',
+          alignItems: 'center',
+          backgroundColor: bg,
+          borderRadius: radii.full,
+          borderWidth: 1,
+          borderColor: border,
+          paddingHorizontal: spacing[2],
+          paddingVertical: spacing[1],
+          gap: spacing[2],
+        }}
+      >
+        <View
+          {...panResponder.panHandlers}
+          style={{
+            minWidth: 44,
+            minHeight: 44,
+            justifyContent: 'center',
+            alignItems: 'center',
+          }}
+        >
+          <Pressable
+            accessibilityLabel="Expand remote desktop toolbar"
+            onPress={() => setCollapsed(false)}
+            style={{
+              minWidth: 44,
+              minHeight: 44,
+              justifyContent: 'center',
+              alignItems: 'center',
+              paddingHorizontal: spacing[2],
+            }}
+          >
+            <Text style={[type.metaCaps, { color: textHi }]}>Controls</Text>
+          </Pressable>
+        </View>
+        <Pressable
+          accessibilityLabel="Disconnect remote desktop"
+          onPress={onDisconnect}
+          style={{
+            minWidth: 44,
+            minHeight: 44,
+            borderRadius: radii.full,
+            backgroundColor: palette.deny.base,
+            justifyContent: 'center',
+            alignItems: 'center',
+            paddingHorizontal: spacing[3],
+          }}
+        >
+          <Text style={[type.bodyMd, { color: '#fff', fontSize: 13 }]}>End</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  return (
+    <View
+      onLayout={(e) => setSize(e.nativeEvent.layout)}
+      style={{
+        position: 'absolute',
+        left: position.x,
+        top: position.y,
+        maxWidth: Math.max(260, viewport.width - insets.left - insets.right - 16),
+        backgroundColor: bg,
+        borderRadius: radii.xl,
+        borderWidth: 1,
+        borderColor: border,
+        padding: spacing[2],
+        gap: spacing[2],
+      }}
+    >
+      {/* Top Drag Handle + Status + Disconnect */}
+      <View
+        {...panResponder.panHandlers}
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: spacing[2],
+          paddingHorizontal: spacing[1],
+        }}
+      >
+        <View style={{ flex: 1 }}>
+          <Text numberOfLines={1} style={[type.bodyMd, { color: textHi, fontSize: 13 }]}>
+            {deviceName}
+          </Text>
+          <Text numberOfLines={1} style={[type.meta, { color: textLo, fontSize: 11 }]}>
+            {qualityLabel}
+          </Text>
+        </View>
+
+        <Pressable
+          accessibilityLabel="Collapse toolbar"
+          onPress={() => setCollapsed(true)}
+          style={{
+            minWidth: 44,
+            minHeight: 44,
+            borderRadius: radii.md,
+            backgroundColor: chipBg,
+            justifyContent: 'center',
+            alignItems: 'center',
+            paddingHorizontal: spacing[2],
+          }}
+        >
+          <Text style={[type.metaCaps, { color: textHi }]}>Hide</Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityLabel="Disconnect remote desktop"
+          onPress={onDisconnect}
+          style={{
+            minWidth: 44,
+            minHeight: 44,
+            borderRadius: radii.md,
+            backgroundColor: palette.deny.base,
+            justifyContent: 'center',
+            alignItems: 'center',
+            paddingHorizontal: spacing[3],
+          }}
+        >
+          <Text style={[type.bodyMd, { color: '#fff', fontSize: 13 }]}>End</Text>
+        </Pressable>
+      </View>
+
+      {/* Action Buttons Row */}
+      <View
+        style={{
+          flexDirection: 'row',
+          flexWrap: 'wrap',
+          gap: spacing[2],
+        }}
+      >
+        <ToolbarButton
+          label={inputMode === 'trackpad' ? 'Trackpad' : 'Direct'}
+          active={false}
+          chipBg={chipBg}
+          activeBg={activeBg}
+          textColor={textHi}
+          onPress={onToggleInputMode}
+        />
+        <ToolbarButton
+          label={dragLocked ? 'Drag: On' : 'Drag'}
+          active={dragLocked}
+          chipBg={chipBg}
+          activeBg={activeBg}
+          textColor={textHi}
+          onPress={onToggleDragLock}
+        />
+        <ToolbarButton
+          label="Keys"
+          active={keyboardOpen}
+          chipBg={chipBg}
+          activeBg={activeBg}
+          textColor={textHi}
+          onPress={onToggleKeyboard}
+        />
+        <ToolbarButton
+          label="Fn/Mod"
+          active={false}
+          chipBg={chipBg}
+          activeBg={activeBg}
+          textColor={textHi}
+          onPress={onToggleSpecialKeys}
+        />
+        {monitorCount > 1 ? (
+          <ToolbarButton
+            label={`Mon ${activeMonitorIndex + 1}/${monitorCount}`}
+            active={false}
+            chipBg={chipBg}
+            activeBg={activeBg}
+            textColor={textHi}
+            onPress={onOpenMonitorPicker}
+          />
+        ) : null}
+        {tier !== 'compact' ? (
+          <ToolbarButton
+            label="Pad Dock"
+            active={dedicatedTrackpadVisible}
+            chipBg={chipBg}
+            activeBg={activeBg}
+            textColor={textHi}
+            onPress={onToggleDedicatedTrackpad}
+          />
+        ) : null}
+        {zoomScale > 1.05 ? (
+          <ToolbarButton
+            label={`${zoomScale.toFixed(1)}x`}
+            active={false}
+            chipBg={chipBg}
+            activeBg={activeBg}
+            textColor={textHi}
+            onPress={onResetZoom}
+          />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function ToolbarButton({
+  label,
+  active,
+  chipBg,
+  activeBg,
+  textColor,
+  onPress,
+}: {
+  label: string;
+  active: boolean;
+  chipBg: string;
+  activeBg: string;
+  textColor: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={{
+        minWidth: 44,
+        minHeight: 44,
+        paddingHorizontal: spacing[3],
+        borderRadius: radii.md,
+        backgroundColor: active ? activeBg : chipBg,
+        justifyContent: 'center',
+        alignItems: 'center',
+      }}
+    >
+      <Text
+        style={[
+          type.bodyMd,
+          { color: active ? '#fff' : textColor, fontSize: 12 },
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}

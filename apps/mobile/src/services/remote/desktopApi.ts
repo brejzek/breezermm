@@ -100,6 +100,7 @@ export async function exchangeDesktopConnectCode(
   code: string,
   apiUrlOverride?: string,
   fetchFn: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<RemoteDesktopSessionAuth> {
   const apiUrl = apiUrlOverride ?? (await getServerUrl());
   if (!apiUrl) {
@@ -109,6 +110,7 @@ export async function exchangeDesktopConnectCode(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId, code }),
+    ...(signal ? { signal } : {}),
   });
 
   if (!resp.ok) {
@@ -194,11 +196,12 @@ export async function fetchSessionEndedReason(
 export async function fetchViewerIceServers(
   auth: RemoteDesktopSessionAuth,
   fetchFn: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<IceServersResult> {
   const resp = await viewerFetch(
     auth,
     `/api/v1/desktop-ws/${encodeURIComponent(auth.sessionId)}/viewer/ice-servers`,
-    {},
+    signal ? { signal } : {},
     fetchFn,
   );
 
@@ -241,6 +244,7 @@ export async function postViewerOffer(
   auth: RemoteDesktopSessionAuth,
   offerSdp: string,
   fetchFn: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<void> {
   const resp = await viewerFetch(
     auth,
@@ -248,6 +252,7 @@ export async function postViewerOffer(
     {
       method: 'POST',
       body: JSON.stringify({ offer: offerSdp }),
+      ...(signal ? { signal } : {}),
     },
     fetchFn,
   );
@@ -281,11 +286,12 @@ export async function postViewerOffer(
 export async function pollViewerSession(
   auth: RemoteDesktopSessionAuth,
   fetchFn: FetchLike = fetch,
+  signal?: AbortSignal,
 ): Promise<Response> {
   return viewerFetch(
     auth,
     `/api/v1/desktop-ws/${encodeURIComponent(auth.sessionId)}/viewer/session`,
-    {},
+    signal ? { signal } : {},
     fetchFn,
   );
 }

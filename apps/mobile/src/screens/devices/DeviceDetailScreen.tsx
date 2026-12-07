@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { classifyLayoutTier, getAdaptiveContainerMaxWidth } from '../../lib/adaptiveLayout';
 
 import {
   getDeviceMetrics,
@@ -278,6 +279,8 @@ export function DeviceDetailScreen({ route, navigation }: Props) {
   }
 
   const offline = device.status === 'offline';
+  const { width, height } = useWindowDimensions();
+  const maxContentWidth = getAdaptiveContainerMaxWidth(classifyLayoutTier(width, height));
 
   return (
     <ScrollView
@@ -285,6 +288,9 @@ export function DeviceDetailScreen({ route, navigation }: Props) {
       contentContainerStyle={{
         padding: spacing[6],
         paddingBottom: spacing[10],
+        ...(maxContentWidth
+          ? { maxWidth: maxContentWidth, width: '100%', alignSelf: 'center' as const }
+          : {}),
       }}
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing[2] }}>

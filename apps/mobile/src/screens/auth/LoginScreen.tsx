@@ -9,7 +9,9 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
+import { classifyLayoutTier, getAdaptiveContainerMaxWidth } from '../../lib/adaptiveLayout';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -68,6 +70,8 @@ export function LoginScreen({ navigation }: Props) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [serverUrl, setServerUrlState] = useState<string | null>(null);
+  const { width, height } = useWindowDimensions();
+  const maxContentWidth = getAdaptiveContainerMaxWidth(classifyLayoutTier(width, height));
   const passwordRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   useEffect(() => {
@@ -98,7 +102,12 @@ export function LoginScreen({ navigation }: Props) {
         style={styles.keyboardView}
       >
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            maxContentWidth
+              ? { maxWidth: maxContentWidth, width: '100%', alignSelf: 'center' }
+              : undefined,
+          ]}
           keyboardShouldPersistTaps="handled"
         >
           <View style={styles.header}>

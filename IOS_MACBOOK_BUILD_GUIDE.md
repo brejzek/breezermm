@@ -1,8 +1,18 @@
 # Breeze Mobile — MacBook iOS Build & Physical Device Test Guide
 
-**Branch:** `feature/ios-remote-desktop`  
+**Branches:**
+- Phase 1 (view-only checkpoint): `feature/ios-remote-desktop`
+- Phase 2 (interactive input & adaptive layouts): `feature/ios-remote-input`
+
 **Target Production Server:** `https://breezermm.bmrsystems.net` (Breeze `v0.131.0`, TURN enabled)  
-**Scope:** iOS & iPadOS view-only remote desktop POC (`apps/mobile`)
+**Scope:** iOS & iPadOS remote desktop (`apps/mobile`)
+
+---
+
+## 0. Independent Phase 1 vs. Phase 2 Verification Order
+
+1. **Verify Phase 1 first** (`git checkout feature/ios-remote-desktop`) to confirm `expo prebuild --platform ios --clean`, Xcode compilation, live H.264 decoding, Direct LAN WebRTC, and cellular TURN relay work end-to-end before testing Phase 2 interactive controls.
+2. **Verify Phase 2 next** (`git checkout feature/ios-remote-input`), re-run `pnpm --filter breeze-mobile... install` and `npx expo prebuild --platform ios --clean`, and execute Section 11 below.
 
 ---
 
@@ -178,3 +188,23 @@ To verify iOS VideoToolbox negotiation:
 | `pod install` fails on `WebRTC-SDK` | Run `pod repo update && pod install` inside `apps/mobile/ios`. Ensure Xcode Command Line Tools (`xcode-select -p`) are set. |
 | Black video / ICE failed on cellular | Verify `https://breezermm.bmrsystems.net` TURN UDP/TCP ports (`3478` / `5349`) are reachable from carrier network, and inspect `GET /api/v1/desktop-ws/:id/viewer/ice-servers` response. |
 | `RTCView` stays black after `Connected` | Inspect Xcode console for H.264 `4d001f` fmtp negotiation warnings between iOS WebRTC and `pion/webrtc/v4`. |
+
+---
+
+## 11. Phase 2 Physical-Device & Adaptive Verification Matrix (`feature/ios-remote-input`)
+
+Run these checks on `feature/ios-remote-input` after Phase 1 live video is confirmed:
+
+1. **Device & Adaptive Display Coverage:**
+   - **Standard iPhone & iPhone Pro/Pro Max:** Verify portrait + landscape rotation, collapsible floating toolbar inside Dynamic Island / Home Indicator safe areas, and Virtual Trackpad default.
+   - **iPhone Duo (folded & unfolded, when supported hardware or official tooling is available):** Verify compact outer display → expanded inner display transition preserves the active WebRTC session (no reconnect/new session), recalculates letterboxing, preserves zoom center, and unlocks the optional Dedicated Trackpad Dock.
+   - **iPad (mini / Air / Standard / Pro):** Verify full-screen edge-to-edge layout, Direct Touch default, Split View & Stage Manager window resizing without dropping the session, and responsive width on Login / Device Details.
+2. **Interactive Mouse & Touch Controls:**
+   - **Virtual Trackpad:** 1-finger move (with acceleration), tap (left click), double-tap, 2-finger tap (right click), 2-finger scroll, double-tap-and-hold drag, Drag Lock toggle, and edge auto-panning while zoomed.
+   - **Direct Touch:** Tap-to-click, long-press right-click, pinch-to-zoom (`1×–5×`), pan, and verify clicks in letterbox bars are ignored.
+3. **Keyboard & Special Keys:**
+   - Software keyboard text entry (ASCII + Unicode via `type_text`), Backspace, Enter, Esc, Tab, Del, Arrows, F1–F12, sticky `Ctrl`/`Alt`/`Shift`/`Win` (`off` → `latched` → `locked`), `Ctrl+Alt+Del` (`send_sas` on Windows), `Lock PC`, and `Release Stuck Keys`.
+4. **Multi-Monitor Switching:**
+   - On a multi-display workstation, open the Monitor Picker, verify monitor names/dimensions/Primary badge, switch monitors, and confirm coordinates align accurately after `monitor_switched`.
+5. **Security & Backgrounding:**
+   - Background the app mid-drag or with a modifier latched → verify held keys/buttons are released and the video stream is hidden behind the privacy shield in the iOS App Switcher.

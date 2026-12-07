@@ -28,12 +28,19 @@ import {
 class FakeDataChannel implements DataChannelLike {
   readonly label: string;
   readonly options: { ordered?: boolean; maxRetransmits?: number } | undefined;
+  readyState = 'open';
+  bufferedAmount = 0;
   closed = false;
+  sent: string[] = [];
   private listeners = new Map<string, Set<(e: unknown) => void>>();
 
   constructor(label: string, options?: { ordered?: boolean; maxRetransmits?: number }) {
     this.label = label;
     this.options = options;
+  }
+
+  send(data: string) {
+    this.sent.push(data);
   }
 
   addEventListener(type: string, listener: (e: unknown) => void) {

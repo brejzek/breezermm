@@ -1,31 +1,63 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   type AppStateStatus,
+  Keyboard,
   Platform,
   Pressable,
   StatusBar,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RTCView } from 'react-native-webrtc';
-import * as ScreenOrientation from 'expo-screen-orientation';
+import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
+import * as ScreenOrientation from 'expo-screen-orientation';
 
-import type { Device } from '../../services/api';
-import {
-  type ConnectionMetrics,
-  type RemoteSessionState,
-  SessionEndedError,
-} from '../../services/remote/types';
-import { reactNativeWebRTCAdapter } from '../../services/remote/webrtcAdapter';
-import {
-  type RemoteDesktopSessionHandle,
-  startRemoteDesktopSession,
-} from '../../services/remote/webrtcSession';
 import { Spinner } from '../../components/Spinner';
+import {
+  clampToolbarPosition,
+  classifyLayoutTier,
+  defaultInputModeForTier,
+} from '../../lib/adaptiveLayout';
+import type { Device } from '../../services/api';
+import { GestureArbiter, type GestureContext } from '../../services/remote/gestureArbiter';
+import {
+  sendSpecialKey,
+  sendSoftwareText,
+} from '../../services/remote/keyboardProtocol';
+import {
+  type ModifierKey,
+  createInitialModifiers,
+  toggleModifier,
+} from '../../services/remote/modifierState';
+import {
+  type RemoteControllerSnapshot,
+  remoteSessionController,
+} from '../../services/remote/remoteSessionController';
+import type { RemoteSessionState } from '../../services/remote/types';
+import {
+  type Dimensions2D,
+  IDENTITY_TRANSFORM,
+  type ViewportTransform,
+  computeEdgeAutoPan,
+  computeKeyboardPanOffset,
+  preserveViewportCenterOnResize,
+  remoteToScreen,
+} from '../../services/remote/viewportMath';
+import { reactNativeWebRTCAdapter } from '../../services/remote/webrtcAdapter';
 import { palette, radii, spacing, type } from '../../theme';
+import { FloatingToolbar } from './FloatingToolbar';
+import { KeyboardAccessoryBar } from './KeyboardAccessoryBar';
+import { MonitorPickerModal } from './MonitorPickerModal';
 
 interface Props {
   route: { params: { device: Device } };
@@ -63,25 +95,69 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   useKeepAwake();
 
   const { device } = route.params;
-  const [sessionState, setSessionState] = useState<RemoteSessionState>('idle');
-  const [streamUrl, setStreamUrl] = useState<string | null>(null);
-  const [metrics, setMetrics] = useState<ConnectionMetrics | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isTerminalEnd, setIsTerminalEnd] = useState(false);
-  const [hudVisible, setHudVisible] = useState(true);
+  const windowDims = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const tier = classifyLayoutTier(windowDims.width, windowDims.height);
+
+  const [snap, setSnap] = useState<RemoteControllerSnapshot>(() =>
+    remoteSessionController.getSnapshot(),
+  );
+  const [viewportSize, setViewportSize] = useState<Dimensions2D>({
+    width: windowDims.width,
+    height: windowDims.height,
+  });
+  const [transform, setTransform] = useState<ViewportTransform>(IDENTITY_TRANSFORM);
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [specialKeysOpen, setSpecialKeysOpen] = useState(false);
+  const [monitorPickerOpen, setMonitorPickerOpen] = useState(false);
+  const [modifiers, setModifiers] = useState(createInitialModifiers);
   const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
-  const [attempt, setAttempt] = useState(0);
+  const [toolbarPos, setToolbarPos] = useState(() =>
+    clampToolbarPosition(
+      { x: insets.left + 12, y: insets.top + 8 },
+      { width: 280, height: 96 },
+      windowDims,
+      insets,
+    ),
+  );
 
-  const handleRef = useRef<RemoteDesktopSessionHandle | null>(null);
-  const closingRef = useRef(false);
+  const prevViewportRef = useRef<Dimensions2D>(viewportSize);
+  const scaleSv = useSharedValue(1);
+  const txSv = useSharedValue(0);
+  const tySv = useSharedValue(0);
 
-  // Unlock portrait + landscape rotation for remote desktop viewing; restore
-  // portrait on exit for iPhones while leaving iPads unlocked.
+  const applyTransform = useCallback(
+    (next: ViewportTransform) => {
+      scaleSv.value = next.scale;
+      txSv.value = next.translateX;
+      tySv.value = next.translateY;
+      setTransform(next);
+    },
+    [scaleSv, txSv, tySv],
+  );
+
+  // Subscribe to independent session controller (survives layout/fold/resize)
   useEffect(() => {
-    void ScreenOrientation.lockAsync(
-      ScreenOrientation.OrientationLock.ALL,
-    ).catch(() => {});
+    const off = remoteSessionController.subscribe(setSnap);
+    void remoteSessionController.ensureSession(
+      device.id,
+      device.name,
+      defaultInputModeForTier(tier),
+      { adapter: reactNativeWebRTCAdapter },
+    );
+    return off;
+  }, [device.id, device.name, tier]);
 
+  // Update default input mode on layout tier transitions if user hasn't picked one
+  useEffect(() => {
+    remoteSessionController.applyDefaultInputModeIfUnset(defaultInputModeForTier(tier));
+  }, [tier]);
+
+  // Unlock portrait + landscape rotation during remote session
+  useEffect(() => {
+    void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.ALL).catch(() => {});
     return () => {
       const isPad = Platform.OS === 'ios' && Platform.isPad;
       if (!isPad) {
@@ -92,116 +168,328 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     };
   }, []);
 
-  // Protect remote screen contents when backgrounded or inactive (iOS app
-  // switcher snapshot protection in addition to AppLockGate).
+  // Protect screen contents & release held input on background/inactive
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       setAppState(nextState);
+      if (nextState !== 'active') {
+        remoteSessionController.onBackgrounded();
+        setModifiers(createInitialModifiers());
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Track software keyboard height for cursor auto-panning
+  useEffect(() => {
+    const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
+      setKeyboardHeight(e.endCoordinates.height);
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      setKeyboardHeight(0);
     });
     return () => {
-      sub.remove();
+      showSub.remove();
+      hideSub.remove();
     };
   }, []);
 
+  // Clamp toolbar inside safe areas on window/insets changes
   useEffect(() => {
-    let mounted = true;
-    closingRef.current = false;
-    setStreamUrl(null);
-    setMetrics(null);
-    setErrorMessage(null);
-    setIsTerminalEnd(false);
-    setSessionState('creating_session');
+    setToolbarPos((cur) =>
+      clampToolbarPosition(cur, { width: 280, height: 96 }, windowDims, insets),
+    );
+  }, [windowDims, insets]);
 
-    void startRemoteDesktopSession(
-      device.id,
-      {
-        onStateChange(next) {
-          if (!mounted) return;
-          setSessionState(next);
-        },
-        onRemoteStream(url) {
-          if (!mounted) return;
-          setStreamUrl(url);
-        },
-        onMetricsUpdate(nextMetrics) {
-          if (!mounted) return;
-          setMetrics(nextMetrics);
-        },
-        onEnded(reason, terminal) {
-          if (!mounted) return;
-          setStreamUrl(null);
-          setIsTerminalEnd(terminal);
-          setErrorMessage(reason);
-          setSessionState('ended');
-        },
-        onError(err) {
-          if (!mounted) return;
-          setStreamUrl(null);
-          setIsTerminalEnd(err instanceof SessionEndedError);
-          setErrorMessage(err.message);
-          setSessionState('error');
-        },
+  const remoteDims: Dimensions2D = useMemo(() => {
+    if (snap.monitors.remoteWidth > 0 && snap.monitors.remoteHeight > 0) {
+      return { width: snap.monitors.remoteWidth, height: snap.monitors.remoteHeight };
+    }
+    return { width: 1920, height: 1080 };
+  }, [snap.monitors.remoteWidth, snap.monitors.remoteHeight]);
+
+  // Keep gesture arbiter wired to the live session handle
+  const arbiterRef = useRef<GestureArbiter | null>(null);
+  if (!arbiterRef.current) {
+    arbiterRef.current = new GestureArbiter({
+      sendPointerMove: (x, y) => remoteSessionController.getHandle()?.sendPointerMove(x, y),
+      sendMouseDown: (x, y, b) =>
+        remoteSessionController.getHandle()?.sendMouseDown(x, y, b),
+      sendMouseUp: (x, y, b) => remoteSessionController.getHandle()?.sendMouseUp(x, y, b),
+      sendMouseClick: (x, y, b) =>
+        remoteSessionController.getHandle()?.sendMouseClick(x, y, b),
+      sendMouseScroll: (x, y, d, dx) =>
+        remoteSessionController.getHandle()?.sendMouseScroll(x, y, d, dx),
+      onCursorUpdate: (c) => {
+        setCursorPos(c);
+        const panned = computeEdgeAutoPan(c, viewportSize, remoteDims, transform);
+        if (
+          panned.translateX !== transform.translateX ||
+          panned.translateY !== transform.translateY
+        ) {
+          applyTransform(panned);
+        }
       },
-      { adapter: reactNativeWebRTCAdapter },
-    ).then((handle) => {
-      if (!mounted) {
-        void handle.disconnect();
-        return;
-      }
-      handleRef.current = handle;
+      onTransformChange: (next) => applyTransform(next),
+      onHaptic: (kind) => {
+        void Haptics.impactAsync(
+          kind === 'medium'
+            ? Haptics.ImpactFeedbackStyle.Medium
+            : Haptics.ImpactFeedbackStyle.Light,
+        ).catch(() => {});
+      },
     });
+  }
 
-    return () => {
-      mounted = false;
-      const current = handleRef.current;
-      handleRef.current = null;
-      if (current) {
-        void current.disconnect();
-      }
-    };
-  }, [device.id, attempt]);
+  const buildGestureContext = useCallback(
+    (): GestureContext => ({
+      mode: snap.inputMode,
+      dragLocked: snap.dragLocked,
+      sensitivity: snap.pointerSensitivity,
+      viewport: viewportSize,
+      remote: remoteDims,
+      transform,
+      suppressed:
+        remoteSessionController.getHandle()?.isPointerSuppressed() ?? true,
+    }),
+    [snap.inputMode, snap.dragLocked, snap.pointerSensitivity, viewportSize, remoteDims, transform],
+  );
+
+  // Handle viewport resize (fold/unfold, orientation, iPad Split View):
+  // suppress pointer input briefly and preserve visible remote center.
+  const handleViewportLayout = useCallback(
+    (nextWidth: number, nextHeight: number) => {
+      if (nextWidth <= 0 || nextHeight <= 0) return;
+      const prev = prevViewportRef.current;
+      if (prev.width === nextWidth && prev.height === nextHeight) return;
+
+      prevViewportRef.current = { width: nextWidth, height: nextHeight };
+      const nextDims = { width: nextWidth, height: nextHeight };
+      setViewportSize(nextDims);
+
+      remoteSessionController.onGeometryTransition();
+      arbiterRef.current?.suppressAndRelease(buildGestureContext());
+
+      const preserved = preserveViewportCenterOnResize(
+        transform,
+        prev,
+        nextDims,
+        remoteDims,
+      );
+      applyTransform(preserved);
+    },
+    [applyTransform, buildGestureContext, remoteDims, transform],
+  );
+
+  const effectiveTransform = useMemo(() => {
+    if (!keyboardOpen || keyboardHeight <= 0) return transform;
+    return computeKeyboardPanOffset(
+      cursorPos,
+      viewportSize,
+      remoteDims,
+      transform,
+      keyboardHeight,
+    );
+  }, [keyboardOpen, keyboardHeight, cursorPos, viewportSize, remoteDims, transform]);
+
+  useEffect(() => {
+    scaleSv.value = effectiveTransform.scale;
+    txSv.value = effectiveTransform.translateX;
+    tySv.value = effectiveTransform.translateY;
+  }, [effectiveTransform, scaleSv, txSv, tySv]);
+
+  const animatedVideoStyle = useAnimatedStyle(() => ({
+    flex: 1,
+    transform: [
+      { translateX: txSv.value },
+      { translateY: tySv.value },
+      { scale: scaleSv.value },
+    ],
+  }));
 
   const handleDisconnect = useCallback(async () => {
-    if (closingRef.current) return;
-    closingRef.current = true;
-    const current = handleRef.current;
-    handleRef.current = null;
-    if (current) {
-      await current.disconnect();
-    }
+    await remoteSessionController.disconnect();
     navigation.goBack();
   }, [navigation]);
 
   const handleRetry = useCallback(() => {
-    const current = handleRef.current;
-    handleRef.current = null;
-    if (current) {
-      void current.disconnect();
-    }
-    setAttempt((n) => n + 1);
-  }, []);
+    void remoteSessionController.startNewSession(
+      device.id,
+      device.name,
+      defaultInputModeForTier(tier),
+      { adapter: reactNativeWebRTCAdapter },
+    );
+  }, [device.id, device.name, tier]);
+
+  // Native RNGH gestures routed deterministically through GestureArbiter
+  const singleTap = Gesture.Tap()
+    .numberOfTaps(1)
+    .maxDeltaX(10)
+    .maxDeltaY(10)
+    .onEnd((e, success) => {
+      if (success) {
+        runOnJS((x: number, y: number) => {
+          arbiterRef.current?.onSingleTap(x, y, Date.now(), buildGestureContext());
+        })(e.x, e.y);
+      }
+    });
+
+  const twoFingerTap = Gesture.Tap()
+    .minPointers(2)
+    .maxDeltaX(16)
+    .maxDeltaY(16)
+    .onEnd((_, success) => {
+      if (success) {
+        runOnJS(() => {
+          arbiterRef.current?.onTwoFingerTap(buildGestureContext());
+        })();
+      }
+    });
+
+  const longPress = Gesture.LongPress()
+    .minDuration(380)
+    .onStart((e) => {
+      runOnJS((x: number, y: number) => {
+        arbiterRef.current?.onLongPress(x, y, buildGestureContext());
+      })(e.x, e.y);
+    });
+
+  const panGesture = Gesture.Pan()
+    .minPointers(1)
+    .maxPointers(2)
+    .onStart((e) => {
+      runOnJS((x: number, y: number, count: number) => {
+        arbiterRef.current?.onPanStart(x, y, count, Date.now(), buildGestureContext());
+      })(e.x, e.y, e.numberOfPointers);
+    })
+    .onUpdate((e) => {
+      runOnJS((x: number, y: number, count: number) => {
+        arbiterRef.current?.onPanUpdate(x, y, count, Date.now(), buildGestureContext());
+      })(e.x, e.y, e.numberOfPointers);
+    })
+    .onEnd(() => {
+      runOnJS(() => {
+        arbiterRef.current?.onPanEnd(buildGestureContext());
+      })();
+    });
+
+  const pinchGesture = Gesture.Pinch()
+    .onStart(() => {
+      runOnJS(() => {
+        arbiterRef.current?.onPinchStart(buildGestureContext());
+      })();
+    })
+    .onUpdate((e) => {
+      runOnJS((scale: number, fx: number, fy: number) => {
+        arbiterRef.current?.onPinchUpdate(scale, fx, fy, buildGestureContext());
+      })(e.scale, e.focalX, e.focalY);
+    })
+    .onEnd(() => {
+      runOnJS(() => {
+        arbiterRef.current?.onPinchEnd();
+      })();
+    });
+
+  const composedGestures = Gesture.Race(
+    pinchGesture,
+    twoFingerTap,
+    Gesture.Exclusive(longPress, singleTap),
+    panGesture,
+  );
 
   const isBackgroundProtected = appState !== 'active';
   const showFailureCard =
-    (sessionState === 'error' || sessionState === 'ended') && errorMessage !== null;
+    (snap.sessionState === 'error' || snap.sessionState === 'ended') &&
+    snap.errorMessage !== null;
+
+  const cursorScreenPos = useMemo(() => {
+    const active = snap.remoteCursor?.visible ? snap.remoteCursor : cursorPos;
+    return remoteToScreen(
+      active.x,
+      active.y,
+      viewportSize,
+      remoteDims,
+      effectiveTransform,
+    );
+  }, [snap.remoteCursor, cursorPos, viewportSize, remoteDims, effectiveTransform]);
 
   return (
     <View style={{ flex: 1, backgroundColor: '#000' }}>
-      <StatusBar hidden={!hudVisible && !showFailureCard} barStyle="light-content" />
+      <StatusBar hidden={!showFailureCard} barStyle="light-content" />
 
-      {/* Live Video Surface */}
-      {streamUrl && !isBackgroundProtected && !showFailureCard ? (
-        <Pressable
-          style={{ flex: 1 }}
-          onPress={() => setHudVisible((v) => !v)}
-        >
-          <RTCView
-            streamURL={streamUrl}
-            objectFit="contain"
-            style={{ flex: 1, backgroundColor: '#000' }}
-          />
-        </Pressable>
-      ) : null}
+      {/* Main Video + Gesture Canvas */}
+      <View
+        style={{ flex: 1, overflow: 'hidden' }}
+        onLayout={(e) =>
+          handleViewportLayout(e.nativeEvent.layout.width, e.nativeEvent.layout.height)
+        }
+      >
+        {snap.streamUrl && !isBackgroundProtected && !showFailureCard ? (
+          <GestureDetector gesture={composedGestures}>
+            <View style={{ flex: 1 }}>
+              <Animated.View style={animatedVideoStyle}>
+                <RTCView
+                  streamURL={snap.streamUrl}
+                  objectFit="contain"
+                  style={{ flex: 1, backgroundColor: '#000' }}
+                />
+              </Animated.View>
+
+              {/* Remote / Trackpad Cursor Indicator */}
+              {cursorScreenPos &&
+              (snap.inputMode === 'trackpad' || snap.remoteCursor?.visible) ? (
+                <View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    left: cursorScreenPos.x - 8,
+                    top: cursorScreenPos.y - 8,
+                    width: 16,
+                    height: 16,
+                    borderRadius: 8,
+                    borderWidth: 2,
+                    borderColor: '#FFFFFF',
+                    backgroundColor: 'rgba(59, 130, 246, 0.75)',
+                  }}
+                />
+              ) : null}
+            </View>
+          </GestureDetector>
+        ) : null}
+
+        {/* Optional Dedicated Virtual Trackpad Dock (Expanded & Tablet layouts) */}
+        {snap.streamUrl &&
+        tier !== 'compact' &&
+        snap.dedicatedTrackpadVisible &&
+        !isBackgroundProtected &&
+        !showFailureCard ? (
+          <View
+            style={{
+              height: 140,
+              backgroundColor: 'rgba(20, 20, 26, 0.94)',
+              borderTopWidth: 1,
+              borderColor: palette.dark.border,
+              justifyContent: 'center',
+              alignItems: 'center',
+            }}
+          >
+            <GestureDetector gesture={panGesture}>
+              <View
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={[type.metaCaps, { color: palette.dark.textLo }]}>
+                  Dedicated Trackpad Area
+                </Text>
+              </View>
+            </GestureDetector>
+          </View>
+        ) : null}
+      </View>
 
       {/* Background / App Switcher Privacy Cover */}
       {isBackgroundProtected ? (
@@ -222,10 +510,11 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
       ) : null}
 
       {/* Connecting / Consent Wait Overlay */}
-      {!streamUrl && !showFailureCard && !isBackgroundProtected ? (
+      {!snap.streamUrl && !showFailureCard && !isBackgroundProtected ? (
         <View
           style={{
-            flex: 1,
+            position: 'absolute',
+            inset: 0,
             justifyContent: 'center',
             alignItems: 'center',
             padding: spacing[6],
@@ -239,7 +528,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
               { color: palette.dark.textHi, marginTop: spacing[4], textAlign: 'center' },
             ]}
           >
-            {statusLabel(sessionState, device.name)}
+            {statusLabel(snap.sessionState, device.name)}
           </Text>
           <Text
             style={[
@@ -247,7 +536,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
               { color: palette.dark.textLo, marginTop: spacing[2], textAlign: 'center' },
             ]}
           >
-            View-only POC · H.264 WebRTC
+            H.264 WebRTC · {snap.inputMode === 'trackpad' ? 'Virtual Trackpad' : 'Direct Touch'}
           </Text>
         </View>
       ) : null}
@@ -256,7 +545,8 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
       {showFailureCard && !isBackgroundProtected ? (
         <View
           style={{
-            flex: 1,
+            position: 'absolute',
+            inset: 0,
             justifyContent: 'center',
             alignItems: 'center',
             padding: spacing[6],
@@ -275,31 +565,21 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
             }}
           >
             <Text style={[type.title, { color: palette.dark.textHi }]}>
-              {isTerminalEnd ? 'Session Ended' : 'Connection Error'}
+              {snap.isTerminalEnd ? 'Session Ended' : 'Connection Error'}
             </Text>
-            <Text
-              style={[
-                type.body,
-                { color: palette.dark.textMd, marginTop: spacing[2] },
-              ]}
-            >
-              {errorMessage}
+            <Text style={[type.body, { color: palette.dark.textMd, marginTop: spacing[2] }]}>
+              {snap.errorMessage}
             </Text>
-            <View
-              style={{
-                flexDirection: 'row',
-                gap: spacing[3],
-                marginTop: spacing[5],
-              }}
-            >
-              {!isTerminalEnd ? (
+            <View style={{ flexDirection: 'row', gap: spacing[3], marginTop: spacing[5] }}>
+              {!snap.isTerminalEnd ? (
                 <Pressable
                   onPress={handleRetry}
                   style={{
                     flex: 1,
-                    paddingVertical: spacing[3],
+                    minHeight: 44,
                     borderRadius: radii.lg,
                     backgroundColor: palette.brand.base,
+                    justifyContent: 'center',
                     alignItems: 'center',
                   }}
                 >
@@ -310,10 +590,11 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
                 onPress={() => void handleDisconnect()}
                 style={{
                   flex: 1,
-                  paddingVertical: spacing[3],
+                  minHeight: 44,
                   borderRadius: radii.lg,
                   borderWidth: 1,
                   borderColor: palette.dark.border,
+                  justifyContent: 'center',
                   alignItems: 'center',
                 }}
               >
@@ -324,91 +605,95 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
         </View>
       ) : null}
 
-      {/* Floating Top HUD */}
-      {(hudVisible || !streamUrl) && !showFailureCard && !isBackgroundProtected ? (
-        <SafeAreaView
-          edges={['top', 'left', 'right']}
-          pointerEvents="box-none"
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            right: 0,
-          }}
-        >
-          <View
-            style={{
-              marginHorizontal: spacing[3],
-              marginTop: spacing[2],
-              paddingHorizontal: spacing[3],
-              paddingVertical: spacing[2],
-              borderRadius: radii.lg,
-              backgroundColor: 'rgba(10, 10, 11, 0.85)',
-              borderWidth: 1,
-              borderColor: palette.dark.border,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: spacing[3],
-            }}
-          >
-            <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing[2] }}>
-                <Text
-                  numberOfLines={1}
-                  style={[type.bodyMd, { color: palette.dark.textHi, flexShrink: 1 }]}
-                >
-                  {device.name}
-                </Text>
-                <View
-                  style={{
-                    paddingHorizontal: spacing[2],
-                    paddingVertical: 2,
-                    borderRadius: radii.sm,
-                    backgroundColor: 'rgba(255,255,255,0.12)',
-                  }}
-                >
-                  <Text style={[type.metaCaps, { color: palette.dark.textMd, fontSize: 10 }]}>
-                    VIEW ONLY
-                  </Text>
-                </View>
-              </View>
-              {metrics ? (
-                <Text
-                  numberOfLines={1}
-                  style={[type.meta, { color: palette.dark.textLo, marginTop: 2 }]}
-                >
-                  {[
-                    metrics.iceCandidatePairType !== 'unknown'
-                      ? metrics.iceCandidatePairType.toUpperCase()
-                      : null,
-                    metrics.fps !== null ? `${metrics.fps} fps` : null,
-                    metrics.rttMs !== null ? `${metrics.rttMs} ms` : null,
-                    metrics.kbps !== null ? `${metrics.kbps} kbps` : null,
-                    metrics.connectDurationMs !== null
-                      ? `init ${(metrics.connectDurationMs / 1000).toFixed(1)}s`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ') || 'Stream active'}
-                </Text>
-              ) : null}
-            </View>
-
-            <Pressable
-              onPress={() => void handleDisconnect()}
-              style={{
-                paddingHorizontal: spacing[3],
-                paddingVertical: spacing[2],
-                borderRadius: radii.md,
-                backgroundColor: palette.deny.base,
-              }}
-            >
-              <Text style={[type.bodyMd, { color: '#fff', fontSize: 13 }]}>Disconnect</Text>
-            </Pressable>
-          </View>
-        </SafeAreaView>
+      {/* Floating Repositionable HUD */}
+      {!showFailureCard && !isBackgroundProtected ? (
+        <FloatingToolbar
+          tier={tier}
+          position={toolbarPos}
+          viewport={windowDims}
+          insets={insets}
+          onPositionChange={setToolbarPos}
+          deviceName={device.name}
+          inputMode={snap.inputMode}
+          dragLocked={snap.dragLocked}
+          keyboardOpen={keyboardOpen}
+          dedicatedTrackpadVisible={snap.dedicatedTrackpadVisible}
+          monitorCount={snap.monitors.monitors.length}
+          activeMonitorIndex={snap.monitors.activeIndex}
+          metrics={snap.metrics}
+          zoomScale={transform.scale}
+          onToggleInputMode={() =>
+            remoteSessionController.setInputMode(
+              snap.inputMode === 'trackpad' ? 'direct' : 'trackpad',
+            )
+          }
+          onToggleDragLock={() => remoteSessionController.setDragLocked(!snap.dragLocked)}
+          onToggleKeyboard={() => setKeyboardOpen((v) => !v)}
+          onToggleSpecialKeys={() => setSpecialKeysOpen((v) => !v)}
+          onOpenMonitorPicker={() => setMonitorPickerOpen(true)}
+          onToggleDedicatedTrackpad={() =>
+            remoteSessionController.setDedicatedTrackpadVisible(
+              !snap.dedicatedTrackpadVisible,
+            )
+          }
+          onResetZoom={() => applyTransform(IDENTITY_TRANSFORM)}
+          onDisconnect={() => void handleDisconnect()}
+        />
       ) : null}
+
+      {/* Keyboard & Sticky Modifier Accessory Bar */}
+      {!showFailureCard && !isBackgroundProtected ? (
+        <KeyboardAccessoryBar
+          keyboardOpen={keyboardOpen}
+          specialKeysOpen={specialKeysOpen}
+          osType={remoteSessionController.getHandle()?.getOsType() ?? null}
+          modifiers={modifiers}
+          onToggleModifier={(key: ModifierKey) =>
+            setModifiers((cur) => toggleModifier(cur, key))
+          }
+          onTextCommit={(text) => {
+            const handle = remoteSessionController.getHandle();
+            if (!handle) return;
+            setModifiers((cur) => sendSoftwareText(text, cur, handle));
+          }}
+          onBackspace={() => {
+            const handle = remoteSessionController.getHandle();
+            if (!handle) return;
+            setModifiers((cur) => sendSpecialKey('backspace', cur, handle));
+          }}
+          onEnter={() => {
+            const handle = remoteSessionController.getHandle();
+            if (!handle) return;
+            setModifiers((cur) => sendSpecialKey('return', cur, handle));
+          }}
+          onSpecialKey={(key) => {
+            const handle = remoteSessionController.getHandle();
+            if (!handle) return;
+            setModifiers((cur) => sendSpecialKey(key, cur, handle));
+          }}
+          onSendSas={() => remoteSessionController.getHandle()?.sendSas()}
+          onLockWorkstation={() =>
+            remoteSessionController.getHandle()?.lockWorkstation()
+          }
+          onReleaseStuckKeys={() => {
+            remoteSessionController.getHandle()?.releaseHeldInput();
+            setModifiers(createInitialModifiers());
+          }}
+          onCloseSpecialKeys={() => setSpecialKeysOpen(false)}
+        />
+      ) : null}
+
+      {/* Multi-Monitor Picker Modal */}
+      <MonitorPickerModal
+        visible={monitorPickerOpen}
+        monitors={snap.monitors.monitors}
+        activeIndex={snap.monitors.activeIndex}
+        onSelect={(idx) => {
+          applyTransform(IDENTITY_TRANSFORM);
+          remoteSessionController.getHandle()?.switchMonitor(idx);
+        }}
+        onClose={() => setMonitorPickerOpen(false)}
+      />
     </View>
   );
 }
