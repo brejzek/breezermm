@@ -62,6 +62,7 @@ import {
   AgentSessionError,
   type ConnectionMetrics,
   type IceServerConfig,
+  RelayRequiredError,
   type RemoteDesktopSessionAuth,
   type RemoteSessionState,
   SessionEndedError,
@@ -544,6 +545,10 @@ export async function startRemoteDesktopSession(
       void negotiatePeer(true).catch((err) => {
         if (err instanceof SessionEndedError) {
           endWithReason(err.message, true);
+          return;
+        }
+        if (err instanceof RelayRequiredError) {
+          failWithError(err);
           return;
         }
         reconnecting = false;

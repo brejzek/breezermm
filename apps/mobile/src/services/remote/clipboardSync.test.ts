@@ -19,7 +19,7 @@ class FakeClipboardChannel implements InputChannelLike {
 }
 
 describe('clipboardSync & clipboardChunk', () => {
-  it('completes status -> hello handshake, enforces policy directions, and clears on close', () => {
+  it('completes status -> hello handshake, enforces policy directions, and clears on close', async () => {
     const ch = new FakeClipboardChannel();
     const states: Array<{ ready: boolean; hasRemoteText: boolean }> = [];
     const sync = new ClipboardSyncSession((st) =>
@@ -48,7 +48,7 @@ describe('clipboardSync & clipboardChunk', () => {
     expect(sync.takeRemoteText()).toBe('Hello from remote');
 
     // Local -> remote is blocked by viewerToHost: false
-    expect(sync.sendTextToRemote('test')).rejects.toThrow('disabled by policy');
+    await expect(sync.sendTextToRemote('test')).rejects.toThrow('disabled by policy');
 
     // Close zeroes remote text
     sync.close();

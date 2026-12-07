@@ -87,7 +87,7 @@ class MockPeerConnection implements PeerConnectionLike {
   }
 }
 
-function makeMockDeps(options: { endOnReconnect?: boolean } = {}) {
+function makeMockDeps(options: { endOnReconnect?: boolean; relayBlockedOnReconnect?: boolean } = {}) {
   const pcs: MockPeerConnection[] = [];
   let sessionSeq = 0;
   const createSessionFn = vi.fn(async (deviceId: string) => ({
@@ -105,6 +105,12 @@ function makeMockDeps(options: { endOnReconnect?: boolean } = {}) {
       );
     }
     if (url.endsWith('/viewer/ice-servers')) {
+      if (options.relayBlockedOnReconnect && offerCount >= 1) {
+        return new Response(
+          JSON.stringify({ code: 'isolation_relay_not_permitted' }),
+          { status: 409 },
+        );
+      }
       return new Response(
         JSON.stringify({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }),
         { status: 200 },
@@ -215,6 +221,22 @@ describe('RemoteSessionController (Phase 3 reliability, duplicate prevention, re
 
     expect(controller.getSnapshot().sessionState).toBe('ended');
     expect(controller.getSnapshot().isTerminalEnd).toBe(true);
+    expect(controller.getHandle()?.isAuthorized()).toBe(false);
+  });
+
+  it('stops reconnection immediately if server returns 409 RelayRequiredError during reconnect', async () => {
+    const controller = new RemoteSessionController();
+    const { pcs, deps } = makeMockDeps({ relayBlockedOnReconnect: true });
+
+    await controller.ensureSession('dev-1', 'Workstation', 'trackpad', deps);
+    pcs[0].emit('connectionstatechange', {});
+    pcs[0].connectionState = 'failed';
+    pcs[0].emit('connectionstatechange', {});
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(controller.getSnapshot().sessionState).toBe('error');
+    expect(controller.getSnapshot().errorMessage).toContain('network-isolated');
     expect(controller.getHandle()?.isAuthorized()).toBe(false);
   });
 

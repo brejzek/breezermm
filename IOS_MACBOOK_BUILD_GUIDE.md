@@ -10,11 +10,34 @@
 
 ---
 
-## 0. Independent Phase 1 vs. Phase 2 Verification Order
+## 0. Step-by-Step MacBook Verification Sequence
 
-1. **Verify Phase 1 first** (`git checkout feature/ios-remote-desktop`) to confirm `expo prebuild --platform ios --clean`, Xcode compilation, live H.264 decoding, Direct LAN WebRTC, and cellular TURN relay work end-to-end.
-2. **Verify Phase 2 next** (`git checkout feature/ios-remote-input`) to confirm interactive trackpad, direct touch, zoom/pan, keyboard, multi-monitor, and adaptive layouts (Section 11).
-3. **Verify Phase 3 last** (`git checkout feature/ios-remote-reliability`), re-run `pnpm --filter breeze-mobile... install` and `npx expo prebuild --platform ios --clean`, and execute Section 12 below.
+Follow these 10 steps in order so each phase is validated independently:
+
+1. **Clone the repository** from `origin` (`https://github.com/brejzek/breezermm.git`).
+2. **Check out Phase 1:** `git checkout feature/ios-remote-desktop`
+3. **Install dependencies:** `nvm use && pnpm --filter breeze-mobile... install`
+4. **Generate the native iOS project:** `cd apps/mobile && EXPO_PUBLIC_API_URL=https://breezermm.bmrsystems.net npx expo prebuild --platform ios --clean`
+5. **Configure Xcode signing:** Open `apps/mobile/ios/BreezeRMM.xcworkspace`, select your paid Apple Developer Team (or export `BREEZE_IOS_BUNDLE_ID` before prebuild).
+6. **Install on a physical iPhone:** Connect iPhone with Developer Mode enabled and run `EXPO_PUBLIC_API_URL=https://breezermm.bmrsystems.net npx expo run:ios --device` (or ⌘R in Xcode).
+7. **Verify authentication & live remote video:** Sign in + complete MFA on `https://breezermm.bmrsystems.net`, tap **Connect Desktop**, and confirm H.264 video renders over Direct LAN and cellular TURN.
+8. **Switch to Phase 2 & verify interactive controls:**
+   ```bash
+   git checkout feature/ios-remote-input
+   pnpm --filter breeze-mobile... install
+   cd apps/mobile && EXPO_PUBLIC_API_URL=https://breezermm.bmrsystems.net npx expo prebuild --platform ios --clean
+   npx expo run:ios --device
+   ```
+   Verify Virtual Trackpad, Direct Touch, pinch-zoom, keyboard/modifiers, `Ctrl+Alt+Del` (`send_sas`), and multi-monitor switching (Section 11).
+9. **Switch to Phase 3 & verify clipboard, quality & reconnection:**
+   ```bash
+   git checkout feature/ios-remote-reliability
+   pnpm --filter breeze-mobile... install
+   cd apps/mobile && EXPO_PUBLIC_API_URL=https://breezermm.bmrsystems.net npx expo prebuild --platform ios --clean
+   npx expo run:ios --device
+   ```
+   Verify Copy/Paste clipboard sync, quality presets (`Auto`/`Cellular`/`Balanced`/`High`), and Wi-Fi ↔ 5G automatic reconnection (Section 12).
+10. **Validate adaptive layouts** on Standard iPhone, iPhone Pro/Pro Max, iPhone Duo folded/unfolded (when hardware/tooling available), and iPad (portrait, landscape, Split View, Stage Manager).
 
 ---
 
