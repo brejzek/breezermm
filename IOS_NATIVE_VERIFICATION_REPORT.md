@@ -177,4 +177,49 @@ Verified via fresh Metro JS reload (no native rebuild, no dependency upgrades, n
 - Multi-monitor switching against a live multi-display host (tested endpoint `DESKTOP-AUE99BT` had a single monitor).
 - Physical iPhone / iPad hardware validation (real multi-touch ergonomics, haptic motor feedback, hardware H.264 decoder throughput, cellular/Wi-Fi handoff, App Attest).
 - Native iPhone Duo compact <-> expanded fold transition and iPad Split View / Stage Manager live dynamic scene resize during an active remote desktop session (simulator display mode changes returned POSIX code 22).
-- Software keyboard open + simultaneous pinch/pan verification on a device/simulator with hardware keyboard disconnected.
+- Authenticated live remote desktop session on iPad and iPhone Duo simulators (only iPhone 17 had an authenticated Keychain session; no auth bypasses or fabricated logins were used).
+
+## iOS Remote Keyboard Fixes & Live Simulator Acceptance
+
+### Root causes & changes
+
+- **Pure geometry, safe-area & lifecycle state machine** (`apps/mobile/src/services/remote/keyboardLayout.ts`):
+  - Added `computeKeyboardFrameLayout` using actual keyboard frame intersection (`endCoordinates`), window dimensions, and safe-area insets to place the accessory bar flush above the docked native software keyboard (`safeAreaPaddingBottom: 0` when docked to eliminate double home-indicator padding; `insets.bottom` when hidden, floating, undocked, or under hardware-keyboard mode).
+  - Added `resolveEffectiveSafeAreaInsets` to normalize stale portrait safe-area insets during iOS Fabric phone landscape transitions (`top >= 44`, `left === 0`, `right === 0` in `< 500pt`-tall landscape windows -> `left/right = top`, `bottom <= 21`), ensuring neither the floating toolbar nor the keyboard accessory bar overlaps the Dynamic Island in landscape while leaving iPad and non-notched devices unaffected.
+  - Added floating and undocked iPad keyboard detection (`dockMode: 'floating' | 'undocked'`) so the accessory bar anchors cleanly above the bottom safe area instead of floating mid-screen.
+  - Added `reduceKeyboardLifecycle` to synchronize `keyboardOpen`, `TextInput` focus, and native `keyboardWillShow`/`DidShow`/`WillChangeFrame`/`DidChangeFrame`/`WillHide`/`DidHide` + `onBlur` events, eliminating the double-tap reopen bug, preserving hardware-keyboard sessions, surviving iOS rotation `willHide -> willShow` transitions, and releasing held modifiers + wiping the hidden input buffer on dismiss/blur/background.
+  - Added `diffTextInput` (Unicode code-point longest-common-prefix diffing) and `mapHardwareKeyPressToSpecialKey` (`Escape`, `Tab`, `Delete`, `Arrow*`) to replace the fragile React 19 sentinel-space controlled `TextInput` pattern that caused duplicated/dropped characters.
+- **Fabric-safe native keyboard activation & compact accessory toolbar** (`apps/mobile/src/screens/remote/KeyboardAccessoryBar.tsx`, `apps/mobile/src/screens/remote/FloatingToolbar.tsx`):
+  - Replaced the zero-sized/off-screen hidden `TextInput` with a permanently mounted Fabric-safe capture `TextInput` (`opacity: 0.01`, `top: 8, left: 8, width: 32, height: 24, zIndex: -1`, `editable`, `caretHidden`, `contextMenuHidden`, `showSoftInputOnFocus`, `submitBehavior="submit"`, `autoCorrect={false}`, `autoCapitalize="none"`, `autoComplete="off"`, `spellCheck={false}`, `textContentType="none"`, `importantForAutofill="no"`, uncontrolled buffer wiped on blur/dismiss/unmount).
+  - Exposed imperative `KeyboardAccessoryBarHandle` (`focus`, `blur`, `clear`) so `Show keyboard` / `Hide keyboard` invokes `.focus()` synchronously inside `onPress` for reliable single-tap activation under React Native Fabric.
+  - Positioned the accessory bar via an absolutely positioned Reanimated `Animated.View` driven by `keyboardOffsetSv` (`withTiming` synced to native keyboard animation duration), never squishing the video viewport container in flex flow.
+  - Built a compact horizontally scrollable strip (`keyboardShouldPersistTaps="always"`) with `Ctrl`, `Alt`, `Shift`, `Win` (distinct off, latched `•`, and locked `🔒` + border states), `Esc`, `Tab`, `Del`, arrow keys (`↑ ↓ ← →`), `Fn` (`F1–F12`, `Ctrl+Alt+Del`, `Lock PC`, `Release Stuck Keys` drawer), `CAD`, `Release`, and a pinned right-side `Hide` button.
+- **Modifier protocol & screen wiring** (`apps/mobile/src/services/remote/keyboardProtocol.ts`, `apps/mobile/src/screens/remote/RemoteDesktopScreen.tsx`):
+  - Fixed `sendSoftwareText` so any active sticky modifier (including accessory-bar latched/locked `Shift`) routes through `key_press` synthesis with active modifiers merged.
+  - Wired `keyboardWillShow`/`DidShow`/`WillChangeFrame`/`DidChangeFrame`/`WillHide`/`DidHide`, Reanimated `keyboardOffsetSv`/`keyboardShiftYSv` animations, `activeCursor` keyboard avoidance, `effectiveToolbarInsets` clamping above the keyboard, `AppState` background cleanup, and disconnect cleanup without touching WebRTC session ownership or UI-thread gesture worklets.
+- **Regression tests**:
+  - Added `apps/mobile/src/services/remote/keyboardLayout.test.ts` and expanded `apps/mobile/src/services/remote/keyboardProtocol.test.ts` and `apps/mobile/src/screens/remote/remoteDesktopWorkletSafety.test.ts`.
+  - Final checks: `pnpm --dir apps/mobile typecheck` passed (zero errors); Vitest: **194 test files passed, 2,472 tests passed, 3 pre-existing skips**.
+
+### Live Simulator acceptance (iPhone 17 / iOS 27.2 against `DESKTOP-AUE99BT`, Notepad)
+
+Verified via fresh Metro JS reload (no native rebuild, no dependency upgrades, no server/agent/auth modifications). Simulated hardware keyboard was disconnected via `com.apple.keyboard.preferences` (`AutomaticMinimizationEnabled = false`, `HardwareKeyboardLastSeen = false`, `killall kbd`).
+
+| Scenario | Actual observed result |
+|---|---|
+| Single-tap `Show keyboard` (portrait & landscape) | Passed; native iOS software keyboard presented immediately on first tap (`TextField` `Keyboard Focused`, toggle synced to `Hide keyboard, Selected`) |
+| Portrait accessory positioning & bottom safe area | Passed; accessory bar at `y=531..569` flush above native keyboard (`y=590..816`, top chrome `573`), zero double safe-area padding; under hardware-keyboard mode bar sat at `y=798..836` with `34pt` home-indicator clearance |
+| Landscape accessory & toolbar Dynamic Island gutters | Passed; in `874×402` landscape, `Ctrl` aligned at `x=70..115` and pinned `Hide` at `x=754..804` (`y=180..218`) flush above landscape keyboard (`x=75..799, y=222..399`), clearing the Dynamic Island (`x=14..51`) with floating toolbar clamped above (`y=13..113`) |
+| Remote Notepad launch & typing (`DESKTOP-AUE99BT`) | Passed; `Ctrl+Esc` opened Windows 11 Start Menu, typed `notep` + `Return` to launch Notepad, verified latched accessory `Shift` + `h` -> `H`, lowercase `i`, `z` + `Backspace`, numbers & symbols `12@!`, `Tab`, `Return`, `Ctrl+A`, `Ctrl+C`, `→`, `Ctrl+V`, forward `Del`, and `Alt+F4` cleanup; Retina Vision OCR confirmed exact `Hi12@!` in Notepad with zero duplicated or missing characters |
+| Accessory controls & `F1–F12` drawer without dismissing keyboard | Passed; tapping `Ctrl`, `Alt`, `Shift` (latched & double-tap locked `Shift modifier, locked on`), `Win`, `Tab`, arrows, and `Fn` (`F1–F12`, `Ctrl+Alt+Del`, `Lock PC`, `Release Stuck Keys`) kept native keyboard open and `TextField` focused |
+| Keyboard dismissal, modifier safety & single-tap reopen | Passed; pinned `Hide` dismissed native keyboard, restored full remote viewport, wiped `TextField` buffer, safely released locked `Shift` (`Shift modifier, off` on reopen), and single-tap `Show keyboard` reopened native keyboard immediately (zero double-tap bug) |
+| Concurrent gestures with keyboard open & WebRTC stability | Passed; pinch-to-zoom (`2.2x`), zoomed panning, direct touch, and floating toolbar collapse/expand worked while software keyboard remained open; Metro log showed single `RTCPeerConnection` (`rn-webrtc:pc:DEBUG 0 ctor`) across the full session with zero runtime exceptions and zero WebRTC reconnections |
+| Additional simulators (iPad mini A20 Pro, iPhone Duo) | Captured native software keyboard screenshots on unauthenticated sign-in screens: `iPad mini (A20 Pro)` (`756×1158`, keyboard `{{0, 873}, {756, 282}}`) and `iPhone Duo` compact (`--display=1`, `466×678`, keyboard `{{0, 418}, {466, 245}}`). Expanded Duo fold transition remains **NOT VERIFIED** (`simctl` exposes no fold-transition command; forcing `--display=3` failed with POSIX code 22) |
+
+### Saved keyboard verification screenshots (local, gitignored)
+
+- [iPhone 17 portrait remote desktop + keyboard open](/Users/brejzek/Developer/breezermm/breezermm/internal/ios-native-verification/screenshots/iphone17-portrait-keyboard-open.png)
+- [iPhone 17 landscape remote desktop + keyboard open](/Users/brejzek/Developer/breezermm/breezermm/internal/ios-native-verification/screenshots/iphone17-landscape-keyboard-open.png)
+- [iPad mini (A20 Pro) software keyboard open (sign-in screen)](/Users/brejzek/Developer/breezermm/breezermm/internal/ios-native-verification/screenshots/ipad-mini-keyboard-open.png)
+- [iPhone Duo compact software keyboard open (sign-in screen)](/Users/brejzek/Developer/breezermm/breezermm/internal/ios-native-verification/screenshots/duo-compact-keyboard-open.png)
+

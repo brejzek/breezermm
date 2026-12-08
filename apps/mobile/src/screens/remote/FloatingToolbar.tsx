@@ -25,6 +25,7 @@ interface Props {
   inputMode: InputMode;
   dragLocked: boolean;
   keyboardOpen: boolean;
+  specialKeysOpen: boolean;
   dedicatedTrackpadVisible: boolean;
   monitorCount: number;
   activeMonitorIndex: number;
@@ -56,6 +57,7 @@ export function FloatingToolbar({
   inputMode,
   dragLocked,
   keyboardOpen,
+  specialKeysOpen,
   dedicatedTrackpadVisible,
   monitorCount,
   activeMonitorIndex,
@@ -279,7 +281,8 @@ export function FloatingToolbar({
           onPress={onToggleDragLock}
         />
         <ToolbarButton
-          label="Keys"
+          label={keyboardOpen ? 'Hide KB' : 'Keys'}
+          accessibilityLabel={keyboardOpen ? 'Hide keyboard' : 'Show keyboard'}
           active={keyboardOpen}
           chipBg={chipBg}
           activeBg={activeBg}
@@ -288,7 +291,8 @@ export function FloatingToolbar({
         />
         <ToolbarButton
           label="Fn/Mod"
-          active={false}
+          accessibilityLabel={specialKeysOpen ? 'Hide function keys' : 'Show function and system keys'}
+          active={specialKeysOpen}
           chipBg={chipBg}
           activeBg={activeBg}
           textColor={textHi}
@@ -367,6 +371,7 @@ export function FloatingToolbar({
 
 function ToolbarButton({
   label,
+  accessibilityLabel,
   active,
   chipBg,
   activeBg,
@@ -374,6 +379,7 @@ function ToolbarButton({
   onPress,
 }: {
   label: string;
+  accessibilityLabel?: string;
   active: boolean;
   chipBg: string;
   activeBg: string;
@@ -382,6 +388,9 @@ function ToolbarButton({
 }) {
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityState={{ selected: active }}
       onPress={onPress}
       style={{
         minWidth: 44,

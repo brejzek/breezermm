@@ -3,6 +3,7 @@ import {
   AppState,
   type AppStateStatus,
   Keyboard,
+  type KeyboardEvent,
   Platform,
   Pressable,
   StatusBar,
@@ -12,8 +13,10 @@ import {
 } from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  Easing,
   useAnimatedStyle,
   useSharedValue,
+  withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RTCView } from 'react-native-webrtc';
@@ -32,6 +35,18 @@ import {
 } from '../../lib/adaptiveLayout';
 import type { Device } from '../../services/api';
 import { GestureArbiter, type GestureContext } from '../../services/remote/gestureArbiter';
+import {
+  type KeyboardFrameLayout,
+  type KeyboardLifecycleEvent,
+  type KeyboardLifecycleState,
+  type KeyboardRectLike,
+  computeKeyboardFrameLayout,
+  computeKeyboardObstructionHeight,
+  createInitialKeyboardLifecycle,
+  reduceKeyboardLifecycle,
+  resolveEffectiveSafeAreaInsets,
+  resolveKeyboardAnimationDuration,
+} from '../../services/remote/keyboardLayout';
 import {
   sendSpecialKey,
   sendSoftwareText,
@@ -59,7 +74,10 @@ import {
 import { reactNativeWebRTCAdapter } from '../../services/remote/webrtcAdapter';
 import { palette, radii, spacing, type } from '../../theme';
 import { FloatingToolbar } from './FloatingToolbar';
-import { KeyboardAccessoryBar } from './KeyboardAccessoryBar';
+import {
+  KeyboardAccessoryBar,
+  type KeyboardAccessoryBarHandle,
+} from './KeyboardAccessoryBar';
 import { MonitorPickerModal } from './MonitorPickerModal';
 import { useRemoteDesktopGestures } from './useRemoteDesktopGestures';
 
@@ -103,7 +121,11 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   const { device } = route.params;
   const toast = useToast();
   const windowDims = useWindowDimensions();
-  const insets = useSafeAreaInsets();
+  const rawInsets = useSafeAreaInsets();
+  const insets = useMemo(
+    () => resolveEffectiveSafeAreaInsets(windowDims, rawInsets),
+    [windowDims, rawInsets],
+  );
   const tier = classifyLayoutTier(windowDims.width, windowDims.height);
 
   const [snap, setSnap] = useState<RemoteControllerSnapshot>(() =>
@@ -116,7 +138,10 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   const [transform, setTransform] = useState<ViewportTransform>(IDENTITY_TRANSFORM);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [keyboardLayout, setKeyboardLayout] = useState<KeyboardFrameLayout>(() =>
+    computeKeyboardFrameLayout(null, windowDims, insets, false),
+  );
+  const [accessoryHeight, setAccessoryHeight] = useState(0);
   const [specialKeysOpen, setSpecialKeysOpen] = useState(false);
   const [monitorPickerOpen, setMonitorPickerOpen] = useState(false);
   const [modifiers, setModifiers] = useState(createInitialModifiers);
@@ -130,6 +155,15 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     ),
   );
 
+  const keyboardBarRef = useRef<KeyboardAccessoryBarHandle | null>(null);
+  const keyboardLifecycleRef = useRef<KeyboardLifecycleState>(createInitialKeyboardLifecycle());
+  const keyboardEndCoordsRef = useRef<KeyboardRectLike | null>(null);
+  const keyboardNativeVisibleRef = useRef(false);
+  const windowDimsRef = useRef(windowDims);
+  windowDimsRef.current = windowDims;
+  const insetsRef = useRef(insets);
+  insetsRef.current = insets;
+
   const transformRef = useRef<ViewportTransform>(IDENTITY_TRANSFORM);
   const displayedTransformRef = useRef<ViewportTransform>(IDENTITY_TRANSFORM);
   const keyboardShiftYRef = useRef(0);
@@ -138,6 +172,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   const txSv = useSharedValue(0);
   const tySv = useSharedValue(0);
   const keyboardShiftYSv = useSharedValue(0);
+  const keyboardOffsetSv = useSharedValue(0);
   const cursorXSv = useSharedValue(0);
   const cursorYSv = useSharedValue(0);
   const viewportWidthSv = useSharedValue(viewportSize.width);
@@ -192,31 +227,147 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     };
   }, []);
 
+  const releaseRemoteModifiers = useCallback(() => {
+    setModifiers(createInitialModifiers());
+    remoteSessionController.getHandle()?.releaseHeldInput();
+  }, []);
+
+  const syncKeyboardFrameLayout = useCallback(
+    (coords: KeyboardRectLike | null, visible: boolean, durationMs?: number) => {
+      keyboardEndCoordsRef.current = coords;
+      keyboardNativeVisibleRef.current = visible;
+      const next = computeKeyboardFrameLayout(
+        coords,
+        windowDimsRef.current,
+        insetsRef.current,
+        visible,
+      );
+      setKeyboardLayout(next);
+      if (durationMs === 0) {
+        keyboardOffsetSv.value = next.bottomOffset;
+      } else {
+        keyboardOffsetSv.value = withTiming(next.bottomOffset, {
+          duration: resolveKeyboardAnimationDuration(durationMs),
+          easing: Easing.out(Easing.cubic),
+        });
+      }
+    },
+    [keyboardOffsetSv],
+  );
+
+  const dispatchKeyboardLifecycle = useCallback(
+    (event: KeyboardLifecycleEvent) => {
+      const tx = reduceKeyboardLifecycle(keyboardLifecycleRef.current, event);
+      keyboardLifecycleRef.current = tx.state;
+      setKeyboardOpen(tx.state.isOpen);
+
+      if (tx.shouldClearBuffer) {
+        keyboardBarRef.current?.clear();
+      }
+      if (tx.shouldFocusInput) {
+        keyboardBarRef.current?.focus();
+      }
+      if (tx.shouldDismissInput) {
+        keyboardBarRef.current?.blur();
+        Keyboard.dismiss();
+      }
+      if (tx.shouldReleaseModifiers) {
+        releaseRemoteModifiers();
+      }
+    },
+    [releaseRemoteModifiers],
+  );
+
   // Protect screen contents & release held input on background/inactive
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       setAppState(nextState);
       if (nextState !== 'active') {
         remoteSessionController.onBackgrounded();
-        setModifiers(createInitialModifiers());
+        dispatchKeyboardLifecycle({ type: 'session_backgrounded' });
+        syncKeyboardFrameLayout(null, false, 0);
       }
     });
     return () => sub.remove();
-  }, []);
+  }, [dispatchKeyboardLifecycle, syncKeyboardFrameLayout]);
 
-  // Track software keyboard height for cursor auto-panning
+  // Synchronize native keyboard presentation, frame geometry, and animations
   useEffect(() => {
+    const handleFrameChange = (e: KeyboardEvent) => {
+      const next = computeKeyboardFrameLayout(
+        e.endCoordinates,
+        windowDimsRef.current,
+        insetsRef.current,
+        true,
+      );
+      const isVisible = next.dockMode !== 'hidden';
+      keyboardEndCoordsRef.current = isVisible ? e.endCoordinates : null;
+      keyboardNativeVisibleRef.current = isVisible;
+      setKeyboardLayout(next);
+      keyboardOffsetSv.value = withTiming(next.bottomOffset, {
+        duration: resolveKeyboardAnimationDuration(e.duration),
+        easing: Easing.out(Easing.cubic),
+      });
+    };
+
+    if (Platform.OS === 'ios') {
+      const willShow = Keyboard.addListener('keyboardWillShow', (e) => {
+        dispatchKeyboardLifecycle({ type: 'native_will_show' });
+        syncKeyboardFrameLayout(e.endCoordinates, true, e.duration);
+      });
+      const didShow = Keyboard.addListener('keyboardDidShow', (e) => {
+        dispatchKeyboardLifecycle({ type: 'native_did_show' });
+        syncKeyboardFrameLayout(e.endCoordinates, true, e.duration);
+      });
+      const willChange = Keyboard.addListener('keyboardWillChangeFrame', handleFrameChange);
+      const didChange = Keyboard.addListener('keyboardDidChangeFrame', handleFrameChange);
+      const willHide = Keyboard.addListener('keyboardWillHide', (e) => {
+        dispatchKeyboardLifecycle({ type: 'native_will_hide' });
+        syncKeyboardFrameLayout(null, false, e.duration);
+      });
+      const didHide = Keyboard.addListener('keyboardDidHide', () => {
+        dispatchKeyboardLifecycle({ type: 'native_did_hide' });
+        syncKeyboardFrameLayout(null, false, 150);
+      });
+      return () => {
+        willShow.remove();
+        didShow.remove();
+        willChange.remove();
+        didChange.remove();
+        willHide.remove();
+        didHide.remove();
+      };
+    }
+
     const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
-      setKeyboardHeight(e.endCoordinates.height);
+      dispatchKeyboardLifecycle({ type: 'native_did_show' });
+      syncKeyboardFrameLayout(e.endCoordinates, true, e.duration);
     });
     const hideSub = Keyboard.addListener('keyboardDidHide', () => {
-      setKeyboardHeight(0);
+      dispatchKeyboardLifecycle({ type: 'native_did_hide' });
+      syncKeyboardFrameLayout(null, false, 150);
     });
     return () => {
       showSub.remove();
       hideSub.remove();
     };
-  }, []);
+  }, [dispatchKeyboardLifecycle, keyboardOffsetSv, syncKeyboardFrameLayout]);
+
+  // Recalculate keyboard intersection & safe areas on orientation or window-size changes
+  useEffect(() => {
+    const next = computeKeyboardFrameLayout(
+      keyboardEndCoordsRef.current,
+      windowDims,
+      insets,
+      keyboardNativeVisibleRef.current,
+    );
+    setKeyboardLayout(next);
+    keyboardOffsetSv.value = next.bottomOffset;
+  }, [
+    windowDims,
+    insets,
+    keyboardOffsetSv,
+  ]);
 
   // Trigger clean reconnection on network interface transitions (Wi-Fi <-> cellular)
   const prevNetTypeRef = useRef<string | null>(null);
@@ -236,12 +387,26 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     return () => unsub();
   }, []);
 
-  // Clamp toolbar inside safe areas on window/insets changes
+  const accessoryVisible = keyboardOpen || specialKeysOpen;
+  const keyboardObstructionHeight = useMemo(
+    () => computeKeyboardObstructionHeight(keyboardLayout, accessoryHeight, accessoryVisible),
+    [keyboardLayout, accessoryHeight, accessoryVisible],
+  );
+
+  const effectiveToolbarInsets = useMemo(
+    () => ({
+      ...insets,
+      bottom: Math.max(insets.bottom, keyboardObstructionHeight),
+    }),
+    [insets, keyboardObstructionHeight],
+  );
+
+  // Clamp toolbar inside safe areas & above keyboard on window/insets/keyboard changes
   useEffect(() => {
     setToolbarPos((cur) =>
-      clampToolbarPosition(cur, { width: 280, height: 96 }, windowDims, insets),
+      clampToolbarPosition(cur, { width: 280, height: 96 }, windowDims, effectiveToolbarInsets),
     );
-  }, [windowDims, insets]);
+  }, [windowDims, effectiveToolbarInsets]);
 
   const remoteDims: Dimensions2D = useMemo(() => {
     if (snap.monitors.remoteWidth > 0 && snap.monitors.remoteHeight > 0) {
@@ -338,29 +503,32 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     [applyTransform, buildGestureContext, remoteDims],
   );
 
+  const activeCursor = snap.remoteCursor?.visible ? snap.remoteCursor : cursorPos;
+
   const keyboardShiftY = useMemo(() => {
-    if (!keyboardOpen || keyboardHeight <= 0) return 0;
+    if (!keyboardOpen || keyboardObstructionHeight <= 0) return 0;
     const shifted = computeKeyboardPanOffset(
-      cursorPos,
+      activeCursor,
       viewportSize,
       remoteDims,
       transform,
-      keyboardHeight,
+      keyboardObstructionHeight,
     );
     return shifted.translateY - transform.translateY;
-  }, [keyboardOpen, keyboardHeight, cursorPos, viewportSize, remoteDims, transform]);
+  }, [keyboardOpen, keyboardObstructionHeight, activeCursor, viewportSize, remoteDims, transform]);
 
   keyboardShiftYRef.current = keyboardShiftY;
 
   useEffect(() => {
-    keyboardShiftYSv.value = keyboardShiftY;
+    keyboardShiftYSv.value = withTiming(keyboardShiftY, {
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+    });
     displayedTransformRef.current = {
       ...transformRef.current,
       translateY: transformRef.current.translateY + keyboardShiftY,
     };
   }, [keyboardShiftY, keyboardShiftYSv]);
-
-  const activeCursor = snap.remoteCursor?.visible ? snap.remoteCursor : cursorPos;
 
   useEffect(() => {
     cursorXSv.value = activeCursor.x;
@@ -393,9 +561,10 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   }));
 
   const handleDisconnect = useCallback(async () => {
+    dispatchKeyboardLifecycle({ type: 'dismiss_requested' });
     await remoteSessionController.disconnect();
     navigation.goBack();
-  }, [navigation]);
+  }, [dispatchKeyboardLifecycle, navigation]);
 
   const handleRetry = useCallback(() => {
     void remoteSessionController.startNewSession(
@@ -635,7 +804,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
           pointerEvents="none"
           style={{
             position: 'absolute',
-            bottom: insets.bottom + 24,
+            bottom: Math.max(insets.bottom, keyboardObstructionHeight) + 24,
             alignSelf: 'center',
             flexDirection: 'row',
             alignItems: 'center',
@@ -661,12 +830,13 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
           tier={tier}
           position={toolbarPos}
           viewport={windowDims}
-          insets={insets}
+          insets={effectiveToolbarInsets}
           onPositionChange={setToolbarPos}
           deviceName={device.name}
           inputMode={snap.inputMode}
           dragLocked={snap.dragLocked}
           keyboardOpen={keyboardOpen}
+          specialKeysOpen={specialKeysOpen}
           dedicatedTrackpadVisible={snap.dedicatedTrackpadVisible}
           monitorCount={snap.monitors.monitors.length}
           activeMonitorIndex={snap.monitors.activeIndex}
@@ -680,7 +850,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
             )
           }
           onToggleDragLock={() => remoteSessionController.setDragLocked(!snap.dragLocked)}
-          onToggleKeyboard={() => setKeyboardOpen((v) => !v)}
+          onToggleKeyboard={() => dispatchKeyboardLifecycle({ type: 'toggle_requested' })}
           onToggleSpecialKeys={() => setSpecialKeysOpen((v) => !v)}
           onOpenMonitorPicker={() => setMonitorPickerOpen(true)}
           onCopyFromRemote={() => {
@@ -735,13 +905,22 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
       {/* Keyboard & Sticky Modifier Accessory Bar */}
       {!showFailureCard && !isBackgroundProtected ? (
         <KeyboardAccessoryBar
+          ref={keyboardBarRef}
           keyboardOpen={keyboardOpen}
           specialKeysOpen={specialKeysOpen}
           osType={remoteSessionController.getHandle()?.getOsType() ?? null}
           modifiers={modifiers}
+          keyboardOffsetSv={keyboardOffsetSv}
+          safeAreaPaddingBottom={keyboardLayout.safeAreaPaddingBottom}
+          safeAreaPaddingLeft={keyboardLayout.safeAreaPaddingLeft}
+          safeAreaPaddingRight={keyboardLayout.safeAreaPaddingRight}
+          onInputFocus={() => dispatchKeyboardLifecycle({ type: 'input_focus' })}
+          onInputBlur={() => dispatchKeyboardLifecycle({ type: 'input_blur' })}
+          onAccessoryHeightChange={setAccessoryHeight}
           onToggleModifier={(key: ModifierKey) =>
             setModifiers((cur) => toggleModifier(cur, key))
           }
+          onToggleSpecialKeys={() => setSpecialKeysOpen((v) => !v)}
           onTextCommit={(text) => {
             const handle = remoteSessionController.getHandle();
             if (!handle) return;
@@ -766,10 +945,8 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
           onLockWorkstation={() =>
             remoteSessionController.getHandle()?.lockWorkstation()
           }
-          onReleaseStuckKeys={() => {
-            remoteSessionController.getHandle()?.releaseHeldInput();
-            setModifiers(createInitialModifiers());
-          }}
+          onReleaseStuckKeys={releaseRemoteModifiers}
+          onDismissKeyboard={() => dispatchKeyboardLifecycle({ type: 'dismiss_requested' })}
           onCloseSpecialKeys={() => setSpecialKeysOpen(false)}
         />
       ) : null}

@@ -125,9 +125,10 @@ export const FUNCTION_KEYS = [
 
 /**
  * Send committed software-keyboard text to the remote host.
- * Uses `type_text` when no non-Shift modifiers are active and the agent
+ * Uses `type_text` when no sticky modifiers are active and the agent
  * advertises `typeText: true`; otherwise falls back to `key_press` synthesis
- * with active modifiers merged.
+ * with active modifiers merged (including latched/locked Shift from the
+ * accessory bar).
  */
 export function sendSoftwareText(
   text: string,
@@ -136,9 +137,8 @@ export function sendSoftwareText(
 ): ModifierStateMap {
   if (!text) return modifiers;
   const active = activeModifiersList(modifiers);
-  const hasChordModifier = active.some((m) => m !== 'shift');
 
-  if (!hasChordModifier) {
+  if (active.length === 0) {
     const chunks = chunkTextForInjection(text);
     let allSentViaTypeText = true;
     for (const chunk of chunks) {

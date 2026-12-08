@@ -59,6 +59,18 @@ describe('keyboardProtocol & modifierState', () => {
     expect(handle.sendKeyPress).toHaveBeenCalledWith('c', ['ctrl'], false);
     expect(mods.ctrl).toBe('off');
 
+    // With accessory Shift latched, routes through key_press so Shift applies to lowercase input
+    mods = toggleModifier(mods, 'shift');
+    mods = sendSoftwareText('a', mods, handle);
+    expect(handle.sendKeyPress).toHaveBeenCalledWith('a', ['shift'], false);
+    expect(mods.shift).toBe('off');
+
+    // With Win (meta) latched, sends Windows shortcut chord
+    mods = toggleModifier(mods, 'meta');
+    mods = sendSoftwareText('r', mods, handle);
+    expect(handle.sendKeyPress).toHaveBeenCalledWith('r', ['meta'], false);
+    expect(mods.meta).toBe('off');
+
     // Fallback when agent does not support typeText
     const legacyHandle = {
       sendTypeText: vi.fn(() => false),
