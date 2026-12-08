@@ -10,9 +10,8 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
-  runOnJS,
   useAnimatedStyle,
   useSharedValue,
 } from 'react-native-reanimated';
@@ -62,6 +61,7 @@ import { palette, radii, spacing, type } from '../../theme';
 import { FloatingToolbar } from './FloatingToolbar';
 import { KeyboardAccessoryBar } from './KeyboardAccessoryBar';
 import { MonitorPickerModal } from './MonitorPickerModal';
+import { useRemoteDesktopGestures } from './useRemoteDesktopGestures';
 
 interface Props {
   route: { params: { device: Device } };
@@ -130,13 +130,28 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     ),
   );
 
+  const transformRef = useRef<ViewportTransform>(IDENTITY_TRANSFORM);
+  const displayedTransformRef = useRef<ViewportTransform>(IDENTITY_TRANSFORM);
+  const keyboardShiftYRef = useRef(0);
   const prevViewportRef = useRef<Dimensions2D>(viewportSize);
   const scaleSv = useSharedValue(1);
   const txSv = useSharedValue(0);
   const tySv = useSharedValue(0);
+  const keyboardShiftYSv = useSharedValue(0);
+  const cursorXSv = useSharedValue(0);
+  const cursorYSv = useSharedValue(0);
+  const viewportWidthSv = useSharedValue(viewportSize.width);
+  const viewportHeightSv = useSharedValue(viewportSize.height);
+  const remoteWidthSv = useSharedValue(1920);
+  const remoteHeightSv = useSharedValue(1080);
 
   const applyTransform = useCallback(
     (next: ViewportTransform) => {
+      transformRef.current = next;
+      displayedTransformRef.current = {
+        ...next,
+        translateY: next.translateY + keyboardShiftYRef.current,
+      };
       scaleSv.value = next.scale;
       txSv.value = next.translateX;
       tySv.value = next.translateY;
@@ -145,17 +160,19 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     [scaleSv, txSv, tySv],
   );
 
-  // Subscribe to independent session controller (survives layout/fold/resize)
+  // Subscribe to independent session controller (survives layout/fold/resize).
+  // Capture initial tier mode via ref so layout/orientation changes never re-run ensureSession.
+  const initialInputModeRef = useRef(defaultInputModeForTier(tier));
   useEffect(() => {
     const off = remoteSessionController.subscribe(setSnap);
     void remoteSessionController.ensureSession(
       device.id,
       device.name,
-      defaultInputModeForTier(tier),
+      initialInputModeRef.current,
       { adapter: reactNativeWebRTCAdapter },
     );
     return off;
-  }, [device.id, device.name, tier]);
+  }, [device.id, device.name]);
 
   // Update default input mode on layout tier transitions if user hasn't picked one
   useEffect(() => {
@@ -233,52 +250,67 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     return { width: 1920, height: 1080 };
   }, [snap.monitors.remoteWidth, snap.monitors.remoteHeight]);
 
-  // Keep gesture arbiter wired to the live session handle
+  // Mutable RN geometry avoids the initial-render closures in the long-lived arbiter.
+  const geometryRef = useRef({ viewportSize, remoteDims, snap });
+  geometryRef.current = { viewportSize, remoteDims, snap };
   const arbiterRef = useRef<GestureArbiter | null>(null);
   if (!arbiterRef.current) {
     arbiterRef.current = new GestureArbiter({
       sendPointerMove: (x, y) => remoteSessionController.getHandle()?.sendPointerMove(x, y),
-      sendMouseDown: (x, y, b) =>
-        remoteSessionController.getHandle()?.sendMouseDown(x, y, b),
+      sendMouseDown: (x, y, b) => remoteSessionController.getHandle()?.sendMouseDown(x, y, b),
       sendMouseUp: (x, y, b) => remoteSessionController.getHandle()?.sendMouseUp(x, y, b),
-      sendMouseClick: (x, y, b) =>
-        remoteSessionController.getHandle()?.sendMouseClick(x, y, b),
-      sendMouseScroll: (x, y, d, dx) =>
-        remoteSessionController.getHandle()?.sendMouseScroll(x, y, d, dx),
+      sendMouseClick: (x, y, b) => remoteSessionController.getHandle()?.sendMouseClick(x, y, b),
+      sendMouseScroll: (x, y, d, dx) => remoteSessionController.getHandle()?.sendMouseScroll(x, y, d, dx),
       onCursorUpdate: (c) => {
         setCursorPos(c);
-        const panned = computeEdgeAutoPan(c, viewportSize, remoteDims, transform);
-        if (
-          panned.translateX !== transform.translateX ||
-          panned.translateY !== transform.translateY
-        ) {
+        const current = geometryRef.current;
+        const base = transformRef.current;
+        if (current.snap.inputMode !== 'trackpad') return;
+        const panned = computeEdgeAutoPan(c, current.viewportSize, current.remoteDims, base);
+        if (panned.translateX !== base.translateX || panned.translateY !== base.translateY) {
           applyTransform(panned);
         }
       },
-      onTransformChange: (next) => applyTransform(next),
+      onTransformChange: applyTransform,
       onHaptic: (kind) => {
         void Haptics.impactAsync(
-          kind === 'medium'
-            ? Haptics.ImpactFeedbackStyle.Medium
-            : Haptics.ImpactFeedbackStyle.Light,
+          kind === 'medium' ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Light,
         ).catch(() => {});
       },
     });
   }
 
-  const buildGestureContext = useCallback(
-    (): GestureContext => ({
-      mode: snap.inputMode,
-      dragLocked: snap.dragLocked,
-      sensitivity: snap.pointerSensitivity,
-      viewport: viewportSize,
-      remote: remoteDims,
-      transform,
-      suppressed:
-        remoteSessionController.getHandle()?.isPointerSuppressed() ?? true,
-    }),
-    [snap.inputMode, snap.dragLocked, snap.pointerSensitivity, viewportSize, remoteDims, transform],
-  );
+  const buildGestureContext = useCallback((): GestureContext => {
+    const current = geometryRef.current;
+    return {
+      mode: current.snap.inputMode,
+      dragLocked: current.snap.dragLocked,
+      sensitivity: current.snap.pointerSensitivity,
+      viewport: current.viewportSize,
+      remote: current.remoteDims,
+      transform: displayedTransformRef.current,
+      suppressed: remoteSessionController.getHandle()?.isPointerSuppressed() ?? true,
+    };
+  }, []);
+
+  // UI owns intermediate frames. RN mirrors numeric transforms for input mapping;
+  // React only commits the completed gesture (HUD/resize state), not every frame.
+  const acceptUITransform = useCallback((scale: number, x: number, y: number, finished: boolean) => {
+    const next = { scale, translateX: x, translateY: y };
+    transformRef.current = next;
+    displayedTransformRef.current = {
+      ...next,
+      translateY: y + keyboardShiftYRef.current,
+    };
+    if (finished) setTransform(next);
+  }, []);
+
+  useEffect(() => {
+    const arbiter = arbiterRef.current;
+    if (!arbiter) return;
+    const cursor = snap.remoteCursor?.visible ? snap.remoteCursor : arbiter.getCursor();
+    if (arbiter.getState() === 'idle') arbiter.setCursor(cursor.x, cursor.y, remoteDims);
+  }, [snap.remoteCursor, remoteDims]);
 
   // Handle viewport resize (fold/unfold, orientation, iPad Split View):
   // suppress pointer input briefly and preserve visible remote center.
@@ -296,38 +328,66 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
       arbiterRef.current?.suppressAndRelease(buildGestureContext());
 
       const preserved = preserveViewportCenterOnResize(
-        transform,
+        transformRef.current,
         prev,
         nextDims,
         remoteDims,
       );
       applyTransform(preserved);
     },
-    [applyTransform, buildGestureContext, remoteDims, transform],
+    [applyTransform, buildGestureContext, remoteDims],
   );
 
-  const effectiveTransform = useMemo(() => {
-    if (!keyboardOpen || keyboardHeight <= 0) return transform;
-    return computeKeyboardPanOffset(
+  const keyboardShiftY = useMemo(() => {
+    if (!keyboardOpen || keyboardHeight <= 0) return 0;
+    const shifted = computeKeyboardPanOffset(
       cursorPos,
       viewportSize,
       remoteDims,
       transform,
       keyboardHeight,
     );
+    return shifted.translateY - transform.translateY;
   }, [keyboardOpen, keyboardHeight, cursorPos, viewportSize, remoteDims, transform]);
 
+  keyboardShiftYRef.current = keyboardShiftY;
+
   useEffect(() => {
-    scaleSv.value = effectiveTransform.scale;
-    txSv.value = effectiveTransform.translateX;
-    tySv.value = effectiveTransform.translateY;
-  }, [effectiveTransform, scaleSv, txSv, tySv]);
+    keyboardShiftYSv.value = keyboardShiftY;
+    displayedTransformRef.current = {
+      ...transformRef.current,
+      translateY: transformRef.current.translateY + keyboardShiftY,
+    };
+  }, [keyboardShiftY, keyboardShiftYSv]);
+
+  const activeCursor = snap.remoteCursor?.visible ? snap.remoteCursor : cursorPos;
+
+  useEffect(() => {
+    cursorXSv.value = activeCursor.x;
+    cursorYSv.value = activeCursor.y;
+  }, [activeCursor.x, activeCursor.y, cursorXSv, cursorYSv]);
+
+  useEffect(() => {
+    viewportWidthSv.value = viewportSize.width;
+    viewportHeightSv.value = viewportSize.height;
+    remoteWidthSv.value = remoteDims.width;
+    remoteHeightSv.value = remoteDims.height;
+  }, [
+    viewportSize.width,
+    viewportSize.height,
+    remoteDims.width,
+    remoteDims.height,
+    viewportWidthSv,
+    viewportHeightSv,
+    remoteWidthSv,
+    remoteHeightSv,
+  ]);
 
   const animatedVideoStyle = useAnimatedStyle(() => ({
     flex: 1,
     transform: [
       { translateX: txSv.value },
-      { translateY: tySv.value },
+      { translateY: tySv.value + keyboardShiftYSv.value },
       { scale: scaleSv.value },
     ],
   }));
@@ -346,97 +406,39 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     );
   }, [device.id, device.name, tier]);
 
-  // Native RNGH gestures routed deterministically through GestureArbiter
-  const singleTap = Gesture.Tap()
-    .numberOfTaps(1)
-    .maxDeltaX(10)
-    .maxDeltaY(10)
-    .onEnd((e, success) => {
-      if (success) {
-        runOnJS((x: number, y: number) => {
-          arbiterRef.current?.onSingleTap(x, y, Date.now(), buildGestureContext());
-        })(e.x, e.y);
-      }
-    });
-
-  const twoFingerTap = Gesture.Tap()
-    .minPointers(2)
-    .maxDeltaX(16)
-    .maxDeltaY(16)
-    .onEnd((_, success) => {
-      if (success) {
-        runOnJS(() => {
-          arbiterRef.current?.onTwoFingerTap(buildGestureContext());
-        })();
-      }
-    });
-
-  const longPress = Gesture.LongPress()
-    .minDuration(380)
-    .onStart((e) => {
-      runOnJS((x: number, y: number) => {
-        arbiterRef.current?.onLongPress(x, y, buildGestureContext());
-      })(e.x, e.y);
-    });
-
-  const panGesture = Gesture.Pan()
-    .minPointers(1)
-    .maxPointers(2)
-    .onStart((e) => {
-      runOnJS((x: number, y: number, count: number) => {
-        arbiterRef.current?.onPanStart(x, y, count, Date.now(), buildGestureContext());
-      })(e.x, e.y, e.numberOfPointers);
-    })
-    .onUpdate((e) => {
-      runOnJS((x: number, y: number, count: number) => {
-        arbiterRef.current?.onPanUpdate(x, y, count, Date.now(), buildGestureContext());
-      })(e.x, e.y, e.numberOfPointers);
-    })
-    .onEnd(() => {
-      runOnJS(() => {
-        arbiterRef.current?.onPanEnd(buildGestureContext());
-      })();
-    });
-
-  const pinchGesture = Gesture.Pinch()
-    .onStart(() => {
-      runOnJS(() => {
-        arbiterRef.current?.onPinchStart(buildGestureContext());
-      })();
-    })
-    .onUpdate((e) => {
-      runOnJS((scale: number, fx: number, fy: number) => {
-        arbiterRef.current?.onPinchUpdate(scale, fx, fy, buildGestureContext());
-      })(e.scale, e.focalX, e.focalY);
-    })
-    .onEnd(() => {
-      runOnJS(() => {
-        arbiterRef.current?.onPinchEnd();
-      })();
-    });
-
-  const composedGestures = Gesture.Race(
-    pinchGesture,
-    twoFingerTap,
-    Gesture.Exclusive(longPress, singleTap),
-    panGesture,
-  );
+  const { composedGestures, dockGesture } = useRemoteDesktopGestures({
+    arbiter: arbiterRef.current,
+    getContext: buildGestureContext,
+    onTransform: acceptUITransform,
+    scale: scaleSv,
+    x: txSv,
+    y: tySv,
+    keyboardShiftY: keyboardShiftYSv,
+    width: viewportSize.width,
+    height: viewportSize.height,
+    direct: snap.inputMode === 'direct',
+    dragLocked: snap.dragLocked,
+  });
 
   const isBackgroundProtected = appState !== 'active';
   const showFailureCard =
     (snap.sessionState === 'error' || snap.sessionState === 'ended') &&
     snap.errorMessage !== null;
 
-  const cursorScreenPos = useMemo(() => {
-    const active = snap.remoteCursor?.visible ? snap.remoteCursor : cursorPos;
-    return remoteToScreen(
-      active.x,
-      active.y,
-      viewportSize,
-      remoteDims,
-      effectiveTransform,
+  const animatedCursorStyle = useAnimatedStyle(() => {
+    const point = remoteToScreen(
+      cursorXSv.value,
+      cursorYSv.value,
+      { width: viewportWidthSv.value, height: viewportHeightSv.value },
+      { width: remoteWidthSv.value, height: remoteHeightSv.value },
+      {
+        scale: scaleSv.value,
+        translateX: txSv.value,
+        translateY: tySv.value + keyboardShiftYSv.value,
+      },
     );
-  }, [snap.remoteCursor, cursorPos, viewportSize, remoteDims, effectiveTransform]);
+    return { left: (point?.x ?? 0) - 8, top: (point?.y ?? 0) - 8 };
+  });
 
   return (
     <View style={{ flex: 1, backgroundColor: '#000' }}>
@@ -445,13 +447,13 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
       {/* Main Video + Gesture Canvas */}
       <View
         style={{ flex: 1, overflow: 'hidden' }}
-        onLayout={(e) =>
-          handleViewportLayout(e.nativeEvent.layout.width, e.nativeEvent.layout.height)
-        }
       >
         {snap.streamUrl && !isBackgroundProtected && !showFailureCard ? (
           <GestureDetector gesture={composedGestures}>
-            <View style={{ flex: 1 }}>
+            <View
+              style={{ flex: 1 }}
+              onLayout={(e) => handleViewportLayout(e.nativeEvent.layout.width, e.nativeEvent.layout.height)}
+            >
               <Animated.View style={animatedVideoStyle}>
                 <RTCView
                   streamURL={snap.streamUrl}
@@ -461,21 +463,18 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
               </Animated.View>
 
               {/* Remote / Trackpad Cursor Indicator */}
-              {cursorScreenPos &&
-              (snap.inputMode === 'trackpad' || snap.remoteCursor?.visible) ? (
-                <View
+              {(snap.inputMode === 'trackpad' || snap.remoteCursor?.visible) ? (
+                <Animated.View
                   pointerEvents="none"
-                  style={{
+                  style={[animatedCursorStyle, {
                     position: 'absolute',
-                    left: cursorScreenPos.x - 8,
-                    top: cursorScreenPos.y - 8,
                     width: 16,
                     height: 16,
                     borderRadius: 8,
                     borderWidth: 2,
                     borderColor: '#FFFFFF',
                     backgroundColor: 'rgba(59, 130, 246, 0.75)',
-                  }}
+                  }]}
                 />
               ) : null}
             </View>
@@ -498,7 +497,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
               alignItems: 'center',
             }}
           >
-            <GestureDetector gesture={panGesture}>
+            <GestureDetector gesture={dockGesture}>
               <View
                 style={{
                   width: '100%',
@@ -781,6 +780,8 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
         monitors={snap.monitors.monitors}
         activeIndex={snap.monitors.activeIndex}
         onSelect={(idx) => {
+          arbiterRef.current?.suppressAndRelease(buildGestureContext());
+          remoteSessionController.getHandle()?.releaseHeldInput();
           applyTransform(IDENTITY_TRANSFORM);
           remoteSessionController.getHandle()?.switchMonitor(idx);
         }}

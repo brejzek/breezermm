@@ -227,6 +227,9 @@ export class GestureArbiter {
     this.lastMoveAt = now;
 
     if (pointerCount >= 2 || this.state === 'two_finger_scroll') {
+      if (this.state === 'direct_drag' || this.state === 'double_tap_hold_drag') {
+        this.sink.sendMouseUp(this.cursor.x, this.cursor.y, 'left');
+      }
       this.state = 'two_finger_scroll';
       if (ctx.mode === 'direct' && ctx.transform.scale > 1) {
         const next = clampTransform(

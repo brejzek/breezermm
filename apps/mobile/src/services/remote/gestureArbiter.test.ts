@@ -111,4 +111,65 @@ describe('gestureArbiter & pointerAcceleration', () => {
     expect(arbiter.getState()).toBe('suppressed');
     expect(sink.sendMouseUp).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 'left');
   });
+
+  it('releases held drag mouse button when transitioning to 2-finger pan/scroll or pinch', () => {
+    const sink = {
+      sendPointerMove: vi.fn(),
+      sendMouseDown: vi.fn(),
+      sendMouseUp: vi.fn(),
+      sendMouseClick: vi.fn(),
+      sendMouseScroll: vi.fn(),
+    };
+    const arbiter = new GestureArbiter(sink);
+    const directLocked = makeContext({
+      mode: 'direct',
+      dragLocked: true,
+      viewport: { width: 844, height: 390 },
+      transform: { scale: 2, translateX: 40, translateY: -20 },
+    });
+
+    arbiter.onPanStart(422, 195, 1, 1000, directLocked);
+    expect(arbiter.getState()).toBe('direct_drag');
+    expect(sink.sendMouseDown).toHaveBeenCalledTimes(1);
+
+    // Adding a second finger transitions to 2-finger pan/scroll and releases the held drag.
+    arbiter.onPanUpdate(440, 210, 2, 1020, directLocked);
+    expect(arbiter.getState()).toBe('two_finger_scroll');
+    expect(sink.sendMouseUp).toHaveBeenCalledTimes(1);
+
+    // Pinch starting during an active drag also releases the held button cleanly.
+    sink.sendMouseDown.mockClear();
+    sink.sendMouseUp.mockClear();
+    arbiter.onPanEnd(directLocked);
+    arbiter.onPanStart(422, 195, 1, 1100, directLocked);
+    expect(arbiter.getState()).toBe('direct_drag');
+    arbiter.onPinchStart(directLocked);
+    expect(arbiter.getState()).toBe('pinch_zoom');
+    expect(sink.sendMouseUp).toHaveBeenCalledTimes(1);
+    arbiter.onSingleTap(422, 195, 1120, directLocked);
+    expect(sink.sendMouseClick).not.toHaveBeenCalled();
+    arbiter.onPinchEnd();
+    expect(arbiter.getState()).toBe('idle');
+  });
+
+  it('maps direct-touch tap and long-press accurately while zoomed and panned', () => {
+    const sink = {
+      sendPointerMove: vi.fn(),
+      sendMouseDown: vi.fn(),
+      sendMouseUp: vi.fn(),
+      sendMouseClick: vi.fn(),
+      sendMouseScroll: vi.fn(),
+    };
+    const arbiter = new GestureArbiter(sink);
+    const viewport = { width: 1000, height: 500 };
+    const remote = { width: 1920, height: 1080 };
+    const transform = { scale: 2.5, translateX: 120, translateY: -60 };
+    const zoomedCtx = makeContext({ mode: 'direct', viewport, remote, transform });
+
+    arbiter.onSingleTap(620, 190, 1000, zoomedCtx);
+    expect(sink.sendMouseClick).toHaveBeenCalledWith(960, 540, 'left');
+
+    arbiter.onLongPress(620, 190, zoomedCtx);
+    expect(sink.sendMouseClick).toHaveBeenCalledWith(960, 540, 'right');
+  });
 });

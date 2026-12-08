@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   PanResponder,
   Pressable,
@@ -88,20 +88,24 @@ export function FloatingToolbar({
   const chipBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
   const activeBg = palette.brand.base;
 
-  const panResponder = PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
+  const dragOrigin = useRef(position);
+  const dragContext = useRef({ position, size, viewport, insets, onPositionChange });
+  dragContext.current = { position, size, viewport, insets, onPositionChange };
+  const panResponder = useMemo(() => PanResponder.create({
+    // Let header buttons receive taps; claim only an intentional drag.
+    onStartShouldSetPanResponder: () => false,
     onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
-    onPanResponderMove: (_, g) => {
-      onPositionChange(
-        clampToolbarPosition(
-          { x: position.x + g.dx, y: position.y + g.dy },
-          size,
-          viewport,
-          insets,
-        ),
-      );
+    onPanResponderGrant: () => {
+      dragOrigin.current = dragContext.current.position;
     },
-  });
+    onPanResponderMove: (_, g) => {
+      const current = dragContext.current;
+      current.onPositionChange(clampToolbarPosition(
+        { x: dragOrigin.current.x + g.dx, y: dragOrigin.current.y + g.dy },
+        current.size, current.viewport, current.insets,
+      ));
+    },
+  }), []);
 
   const qualityLabel = metrics
     ? [

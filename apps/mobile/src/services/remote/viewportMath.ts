@@ -35,6 +35,7 @@ export const IDENTITY_TRANSFORM: ViewportTransform = {
 };
 
 export function clampZoomScale(scale: number): number {
+  'worklet';
   if (!Number.isFinite(scale)) return MIN_ZOOM_SCALE;
   return Math.max(MIN_ZOOM_SCALE, Math.min(MAX_ZOOM_SCALE, scale));
 }
@@ -47,6 +48,7 @@ export function computeLetterboxRect(
   viewport: Dimensions2D,
   remote: Dimensions2D,
 ): Rect2D {
+  'worklet';
   if (
     viewport.width <= 0 ||
     viewport.height <= 0 ||
@@ -90,6 +92,7 @@ export function clampTransform(
   translateY: number,
   viewport: Dimensions2D,
 ): ViewportTransform {
+  'worklet';
   const s = clampZoomScale(scale);
   if (s <= 1 || viewport.width <= 0 || viewport.height <= 0) {
     return { scale: s, translateX: 0, translateY: 0 };
@@ -117,6 +120,7 @@ export function screenToRemote(
   remote: Dimensions2D,
   transform: ViewportTransform = IDENTITY_TRANSFORM,
 ): { x: number; y: number } | null {
+  'worklet';
   if (
     viewport.width <= 0 ||
     viewport.height <= 0 ||
@@ -162,6 +166,7 @@ export function remoteToScreen(
   remote: Dimensions2D,
   transform: ViewportTransform = IDENTITY_TRANSFORM,
 ): { x: number; y: number } | null {
+  'worklet';
   if (
     viewport.width <= 0 ||
     viewport.height <= 0 ||
@@ -211,6 +216,44 @@ export function applyPinchZoom(
   const nextTx = focalX - cx - (baseX - cx) * s2;
   const nextTy = focalY - cy - (baseY - cy) * s2;
   return clampTransform(s2, nextTx, nextTy, viewport);
+}
+
+/**
+ * Apply cumulative native pinch scale against a captured start transform.
+ * The moving focal point translates the same remote pixel with the fingers.
+ */
+export function applyPinchGesture(
+  start: ViewportTransform,
+  startFocalX: number,
+  startFocalY: number,
+  focalX: number,
+  focalY: number,
+  gestureScale: number,
+  viewport: Dimensions2D,
+): ViewportTransform {
+  'worklet';
+  if (
+    !Number.isFinite(start.scale) || start.scale <= 0 ||
+    !Number.isFinite(start.translateX) || !Number.isFinite(start.translateY) ||
+    !Number.isFinite(startFocalX) || !Number.isFinite(startFocalY) ||
+    !Number.isFinite(focalX) || !Number.isFinite(focalY) ||
+    !Number.isFinite(gestureScale) || gestureScale <= 0 ||
+    !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height) ||
+    viewport.width <= 0 || viewport.height <= 0
+  ) {
+    return { scale: 1, translateX: 0, translateY: 0 };
+  }
+
+  const nextScale = clampZoomScale(start.scale * gestureScale);
+  const ratio = nextScale / start.scale;
+  const cx = viewport.width / 2;
+  const cy = viewport.height / 2;
+  return clampTransform(
+    nextScale,
+    focalX - cx - (startFocalX - cx - start.translateX) * ratio,
+    focalY - cy - (startFocalY - cy - start.translateY) * ratio,
+    viewport,
+  );
 }
 
 /**
