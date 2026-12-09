@@ -10,7 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 import { useFocusEffect } from '@react-navigation/native';
 
 import { palette, radii, spacing, type } from '../../theme';
@@ -64,7 +64,7 @@ export function TimesheetScreen({ navigation }: TimesheetProps = {}) {
   // Dynamic Island bisects the week title while the clock and the battery icons
   // sit on top of the two week chevrons. Same inset and same gap as
   // TicketsScreen so the Time tab starts on the line the Tickets tab does.
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const dispatch = useAppDispatch();
   const canManageBilling = useTimeEntryBillingPermission();
   const suggestionsEnabled = useAppSelector(selectSuggestionsEnabled);
@@ -379,7 +379,7 @@ export function TimesheetScreen({ navigation }: TimesheetProps = {}) {
 
   return (
     <KeyboardAvoidingView
-      style={[styles.screen, { paddingTop: insets.top + spacing['3'] }]}
+      style={[styles.screen, { paddingTop: insets.top + spacing['3'], paddingLeft: insets.left, paddingRight: insets.right }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       {suggestionsBannerVisible ? (

@@ -9,7 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 import { useFocusEffect } from '@react-navigation/native';
 import * as Sentry from '@sentry/react-native';
 
@@ -95,7 +95,7 @@ const RECONCILE_MAX_POLLS = 100;
 const SETTLE_RETRY_MS = 2_500;
 
 export function HomeScreen() {
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const [headerHeight, setHeaderHeight] = useState(0);
   const theme = useApprovalTheme('dark');
   const dispatch = useAppDispatch();
@@ -705,7 +705,7 @@ export function HomeScreen() {
     picker.continuation && picker.continuation.sourceSessionId === sessionId ? picker.continuation : null;
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.bg0, paddingTop: insets.top }}>
+    <View style={{ flex: 1, backgroundColor: theme.bg0, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }}>
       <View onLayout={(e) => setHeaderHeight(e.nativeEvent.layout.height)}>
         <ChatHeader
           userName={userName}

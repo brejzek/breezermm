@@ -44,10 +44,28 @@ module.exports = ({ config }) => {
   const sentryDsn = resolveSentryDsn(process.env);
   assertReleaseApiUrl(process.env);
 
+  const customBundleId =
+    typeof process.env.BREEZE_IOS_BUNDLE_ID === 'string' && process.env.BREEZE_IOS_BUNDLE_ID.trim().length > 0
+      ? process.env.BREEZE_IOS_BUNDLE_ID.trim()
+      : null;
+
   return {
     ...config,
+    // Sentry's supported option survives native regeneration and skips only
+    // uploads; its Xcode wrapper still runs the actual React Native bundler.
+    plugins: (config.plugins || []).map((plugin) => {
+      if (!Array.isArray(plugin) || plugin[0] !== '@sentry/react-native/expo') return plugin;
+      return [plugin[0], {
+        ...plugin[1],
+        ...(process.env.SENTRY_DISABLE_AUTO_UPLOAD === 'true' ? { disableAutoUpload: true } : {}),
+      }];
+    }),
     ios: {
       ...config.ios,
+      ...(customBundleId ? { bundleIdentifier: customBundleId } : {}),
+      ...(process.env.BREEZE_IOS_APPLE_TEAM_ID
+        ? { appleTeamId: process.env.BREEZE_IOS_APPLE_TEAM_ID.trim() }
+        : {}),
       associatedDomains: resolveAssociatedDomains(
         config.ios && config.ios.associatedDomains,
         process.env.BREEZE_ASSOCIATED_DOMAINS

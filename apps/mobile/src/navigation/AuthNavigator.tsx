@@ -73,6 +73,7 @@ export function AuthNavigator() {
         },
         contentStyle: { backgroundColor: palette.dark.bg0 },
         headerShown: false,
+        gestureEnabled: true,
       }}
     >
       <Stack.Screen

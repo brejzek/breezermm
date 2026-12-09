@@ -1,16 +1,16 @@
 {
   "expo": {
-    "name": "Breeze RMM",
+    "name": "BMR Breeze RMM",
     "slug": "breeze-rmm",
     "scheme": "breeze",
-    "version": "1.0.6",
-    "orientation": "portrait",
+    "version": "1.0.0",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": false,
-      "bundleIdentifier": "com.breeze.rmm",
-      "buildNumber": "85",
+      "supportsTablet": true,
+      "bundleIdentifier": "net.bmrsystems.breezermm",
+      "buildNumber": "3",
       "entitlements": {
         "com.apple.developer.devicecheck.appattest-environment": "production"
       },
@@ -153,7 +153,10 @@
           "project": "breeze-mobile"
         }
       ],
+      "@config-plugins/react-native-webrtc",
+      "expo-screen-orientation",
       "./src/config/androidUploadSigning.js",
+      "./src/config/iosAutomaticSigning.js",
       [
         "expo-build-properties",
         {

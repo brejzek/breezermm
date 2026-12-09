@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef } from 'react';
 import {
-  Dimensions,
+  useWindowDimensions,
   NativeScrollEvent,
   NativeSyntheticEvent,
   Pressable,
@@ -46,7 +46,18 @@ export function OnboardingScreen({ onComplete }: Props) {
   const theme = useApprovalTheme('dark');
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const [page, setPage] = useState(0);
-  const { width } = Dimensions.get('window');
+  const { width } = useWindowDimensions();
+  const pageRef = useRef(page);
+  pageRef.current = page;
+
+  useLayoutEffect(() => {
+    // Preserve the selected page when rotation or window resizing changes its width.
+    const selectedPage = pageRef.current;
+    const frame = requestAnimationFrame(() => {
+      scrollRef.current?.scrollTo({ x: selectedPage * width, animated: false });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [width]);
 
   function goTo(index: number) {
     const clamped = Math.max(0, Math.min(PAGE_COUNT - 1, index));

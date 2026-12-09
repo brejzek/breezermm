@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../../lib/useEffectiveSafeAreaInsets';
 
 import { useApprovalTheme, palette, radii, spacing, type } from '../../../theme';
 import { changePassword } from '../../../services/api';
@@ -142,7 +142,7 @@ function validate(current: string, next: string, confirm: string): string | null
 // stacks Modals so this works without nesting issues).
 export function ChangePasswordSheet({ visible, onCancel, onSuccess }: Props) {
   const theme = useApprovalTheme('dark');
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -196,7 +196,9 @@ export function ChangePasswordSheet({ visible, onCancel, onSuccess }: Props) {
               backgroundColor: theme.bg1,
               borderTopLeftRadius: radii.xl,
               borderTopRightRadius: radii.xl,
-              padding: spacing[6],
+              paddingTop: spacing[6],
+              paddingLeft: insets.left + spacing[6],
+              paddingRight: insets.right + spacing[6],
               paddingBottom: insets.bottom + spacing[6],
             }}
           >

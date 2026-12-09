@@ -1,3 +1,4 @@
+import { remoteToolTelemetryAllowed } from './src/lib/remoteToolPrivacy';
 // Initialize Sentry as early as possible — must run before any other imports
 // that might throw, so crashes during startup are still captured.
 // `enabled` guards on (a) DSN being resolvable and (b) not running in dev, so a
@@ -35,6 +36,9 @@ Sentry.init({
   dsn: SENTRY_DSN,
   enabled: !!SENTRY_DSN && !__DEV__,
   tracesSampleRate: 0.1,
+  beforeBreadcrumb: breadcrumb => remoteToolTelemetryAllowed(breadcrumb) ? breadcrumb : null,
+  beforeSend: event => remoteToolTelemetryAllowed(event) ? event : null,
+  beforeSendTransaction: event => remoteToolTelemetryAllowed(event) ? event : null,
   enableNative: true,
 });
 

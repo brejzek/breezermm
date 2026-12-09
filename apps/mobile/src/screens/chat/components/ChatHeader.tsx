@@ -73,8 +73,8 @@ function IconButton({
       }}
       hitSlop={6}
       style={({ pressed }) => ({
-        width: 40,
-        height: 40,
+        minWidth: 44,
+        minHeight: 44,
         borderRadius: radii.full,
         backgroundColor: pressed ? theme.bg2 : 'transparent',
         alignItems: 'center',

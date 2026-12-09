@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -80,7 +80,7 @@ function TicketRow({ ticket, onPress }: { ticket: TicketSummary; onPress: () => 
 }
 
 export function TicketsScreen() {
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const dispatch = useAppDispatch();
 
@@ -118,7 +118,7 @@ export function TicketsScreen() {
   const emptyKind = emptyStateKind(loading, error);
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + spacing['3'] }]}>
+    <View style={[styles.screen, { paddingTop: insets.top + spacing['3'], paddingLeft: insets.left, paddingRight: insets.right }]}>
       <View style={styles.titleRow}>
         <Text style={styles.title}>Tickets</Text>
         <Pressable

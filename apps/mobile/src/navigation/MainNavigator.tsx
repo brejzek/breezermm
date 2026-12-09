@@ -1,3 +1,5 @@
+import { TerminalScreen } from '../screens/terminal/TerminalScreen';
+import { RemoteFilesScreen } from '../screens/files/RemoteFilesScreen';
 import { useEffect } from 'react';
 import { View } from 'react-native';
 import type { NavigatorScreenParams } from '@react-navigation/native';
@@ -22,6 +24,7 @@ import { AttachmentViewerScreen } from '../screens/tickets/AttachmentViewerScree
 import { TimesheetScreen } from '../screens/time/TimesheetScreen';
 import { TimeSuggestionsScreen } from '../screens/time/TimeSuggestionsScreen';
 import { WispThreadScreen } from '../screens/wisp/WispThreadScreen';
+import { RemoteDesktopScreen } from '../screens/remote/RemoteDesktopScreen';
 import { flushPendingNavigation, type WispThreadParams } from './navigationRef';
 import type { CommentMode } from '../screens/tickets/commentMode';
 import { HomeIcon, SystemsIcon, TicketsIcon, TimeIcon } from '../components/TabIcons';
@@ -29,6 +32,12 @@ import { TimerBar } from '../components/TimerBar';
 import { ArrivalPromptHost } from '../screens/time/ArrivalPromptHost';
 import { isArrivalTab, requestArrivalCheck } from '../screens/time/arrivalTrigger';
 import { palette, fontFamily } from '../theme';
+import {
+  MAIN_ROOT_STACK_OPTIONS,
+  REMOTE_FILES_PUSH_OPTIONS,
+  REMOTE_TOOL_PUSH_OPTIONS,
+  STANDARD_STACK_SCREEN_OPTIONS,
+} from './navigationGesturePolicy';
 import type { Alert, Device } from '../services/api';
 
 export type SystemsStackParamList = {
@@ -115,23 +124,21 @@ export type MainTabParamList = {
   TimeTab: undefined;
 };
 
+export type MainRootStackParamList = {
+  MainTabs: NavigatorScreenParams<MainTabParamList> | undefined;
+  RemoteDesktop: { device: Device };
+  Terminal: { device: Device };
+  RemoteFiles: { device: Device };
+};
+
+const MainRootStack = createNativeStackNavigator<MainRootStackParamList>();
 const Tab = createBottomTabNavigator<MainTabParamList>();
 const HomeStack = createNativeStackNavigator<HomeStackParamList>();
 const SystemsStack = createNativeStackNavigator<SystemsStackParamList>();
 const TicketsStack = createNativeStackNavigator<TicketsStackParamList>();
 const TimeStack = createNativeStackNavigator<TimeStackParamList>();
 
-const stackScreenOptions = {
-  headerStyle: { backgroundColor: palette.dark.bg0 },
-  headerShadowVisible: false,
-  headerTintColor: palette.dark.textHi,
-  headerTitleStyle: {
-    fontFamily: fontFamily.sansSemiBold,
-    fontSize: 17,
-    color: palette.dark.textHi,
-  },
-  contentStyle: { backgroundColor: palette.dark.bg0 },
-} as const;
+const stackScreenOptions = STANDARD_STACK_SCREEN_OPTIONS;
 
 function HomeStackNavigator() {
   return (
@@ -190,19 +197,7 @@ function TimeStackNavigator() {
 
 function SystemsStackNavigator() {
   return (
-    <SystemsStack.Navigator
-      screenOptions={{
-        headerStyle: { backgroundColor: palette.dark.bg0 },
-        headerShadowVisible: false,
-        headerTintColor: palette.dark.textHi,
-        headerTitleStyle: {
-          fontFamily: fontFamily.sansSemiBold,
-          fontSize: 17,
-          color: palette.dark.textHi,
-        },
-        contentStyle: { backgroundColor: palette.dark.bg0 },
-      }}
-    >
+    <SystemsStack.Navigator screenOptions={stackScreenOptions}>
       <SystemsStack.Screen
         name="Systems"
         component={SystemsScreen}
@@ -211,14 +206,10 @@ function SystemsStackNavigator() {
       <SystemsStack.Screen
         name="SystemsDevices"
         component={DevicesListScreen}
-        // `title` still drives the BACK BUTTON label on whatever screen gets
-        // pushed on top of this one, even with the header itself hidden here —
-        // react-navigation falls back to the raw ROUTE NAME ("SystemsDevices",
-        // no space) when a headerless screen has no title. Every other
-        // headerless route in this file (Systems, Tickets, Timesheet) happens
-        // to already be a single readable word, so this is the only one that
-        // needed an explicit title.
-        options={{ headerShown: false, title: 'Devices' }}
+        // Native header shown on pushed list screens so iOS provides a native
+        // safe-area-aligned back button and consistent interactive swipe-back
+        // transitions from both SystemsDevices and SystemsDeviceDetail.
+        options={{ headerShown: true, title: 'Devices' }}
       />
       <SystemsStack.Screen
         name="SystemsAlertDetail"
@@ -264,25 +255,7 @@ function TabBarWithTimer(props: BottomTabBarProps) {
   );
 }
 
-export function MainNavigator() {
-  // Second flush source for buffered ticket taps (#4336), and the one that
-  // matters most.
-  //
-  // NavigationContainer's `onReady` fires at most ONCE per container instance —
-  // react-navigation guards it with an `onReadyCalledRef` it never resets
-  // (@react-navigation/core BaseNavigationContainer) — while the container's
-  // readiness is defined as "a root navigator has registered a focus listener",
-  // i.e. THIS component being mounted. ApprovalGate renders ApprovalScreen
-  // instead of its children for the duration of an approval takeover, so
-  // readiness genuinely cycles true -> false -> true inside one session.
-  //
-  // A ticket tap taken while an approval is on screen therefore buffers, and
-  // `onReady` never fires again to release it. Flushing on mount here delivers
-  // it the moment the tab tree comes back, which is exactly the behaviour the
-  // spec asks for: the tap navigates underneath and is revealed when the
-  // decision clears. This runs after the navigator's own effects (React flushes
-  // child effects before parent effects), so the container is ready by now;
-  // flushPendingNavigation re-buffers rather than dropping if it somehow is not.
+function MainTabsNavigator() {
   useEffect(() => {
     flushPendingNavigation();
   }, []);
@@ -357,5 +330,16 @@ export function MainNavigator() {
       />
     </Tab.Navigator>
     </>
+  );
+}
+
+export function MainNavigator() {
+  return (
+    <MainRootStack.Navigator screenOptions={MAIN_ROOT_STACK_OPTIONS}>
+      <MainRootStack.Screen name="MainTabs" component={MainTabsNavigator} />
+      <MainRootStack.Screen name="Terminal" component={TerminalScreen} options={REMOTE_TOOL_PUSH_OPTIONS} />
+      <MainRootStack.Screen name="RemoteFiles" component={RemoteFilesScreen} options={REMOTE_FILES_PUSH_OPTIONS} />
+      <MainRootStack.Screen name="RemoteDesktop" component={RemoteDesktopScreen} options={REMOTE_TOOL_PUSH_OPTIONS} />
+    </MainRootStack.Navigator>
   );
 }

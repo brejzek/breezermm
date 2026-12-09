@@ -1,6 +1,6 @@
 {
   "name": "breeze-mobile",
-  "version": "1.0.6",
+  "version": "1.0.0",
   "main": "index.ts",
   "scripts": {
     "start": "expo start",
@@ -10,9 +10,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "preflight": "node scripts/preflight.mjs",
-    "write-google-services": "node scripts/write-google-services.mjs"
+    "write-google-services": "node scripts/write-google-services.mjs",
+    "build-terminal-assets": "node scripts/build-terminal-assets.mjs"
   },
   "dependencies": {
+    "@config-plugins/react-native-webrtc": "^15.0.2",
     "@expo/dom-webview": "~57.0.1",
     "@react-native-async-storage/async-storage": "3.1.1",
     "@react-native-community/netinfo": "^12.0.1",
@@ -21,9 +23,12 @@
     "@react-navigation/native-stack": "^7.14.6",
     "@reduxjs/toolkit": "^2.14.0",
     "@sentry/react-native": "^8.30.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "babel-preset-expo": "~57.0.13",
     "expo": "~57.0.34",
     "expo-build-properties": "~57.0.24",
+    "expo-clipboard": "~57.0.2",
     "expo-constants": "~57.0.25",
     "expo-crypto": "~57.0.4",
     "expo-device": "~57.0.2",
@@ -34,11 +39,13 @@
     "expo-image": "~57.0.5",
     "expo-image-manipulator": "~57.0.23",
     "expo-image-picker": "~57.0.22",
+    "expo-keep-awake": "~57.0.2",
     "expo-linking": "~57.0.14",
     "expo-local-authentication": "~57.0.3",
     "expo-location": "~57.0.24",
     "expo-modules-core": "~57.0.26",
     "expo-notifications": "~57.0.26",
+    "expo-screen-orientation": "~57.0.3",
     "expo-secure-store": "~57.0.4",
     "expo-sharing": "~57.0.27",
     "expo-speech-recognition": "57.1.1",
@@ -55,6 +62,7 @@
     "react-native-safe-area-context": "~5.11.1",
     "react-native-screens": "~4.30.1",
     "react-native-svg": "~15.16.1",
+    "react-native-webrtc": "^155.0.2",
     "react-native-worklets": "^0.13.1",
     "react-redux": "^9.3.1"
   },

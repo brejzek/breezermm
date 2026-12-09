@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Clipboard, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import Svg, { Circle, Line } from 'react-native-svg';
@@ -139,7 +139,7 @@ function deviceFromSearch(result: Extract<MobileSearchResult, { kind: 'device' }
 }
 
 export function SystemsScreen() {
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const theme = useApprovalTheme('dark');
   const navigation = useNavigation<Nav>();
   const dispatch = useAppDispatch();
@@ -729,6 +729,8 @@ export function SystemsScreen() {
       <ScrollView
         contentContainerStyle={{
           paddingTop: insets.top,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
           paddingBottom: insets.bottom + spacing[8],
         }}
         refreshControl={

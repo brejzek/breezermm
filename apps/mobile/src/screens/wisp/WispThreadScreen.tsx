@@ -9,7 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
@@ -111,7 +111,7 @@ const statusOf = errorStatus;
 export function WispThreadScreen({ route, navigation }: Props): React.JSX.Element {
   const params = route.params;
   const theme = useApprovalTheme('dark');
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const dispatch = useAppDispatch();
   const { show: showToast } = useToast();
 
@@ -577,7 +577,7 @@ export function WispThreadScreen({ route, navigation }: Props): React.JSX.Elemen
     >
       <ScrollView
         style={{ flex: hasMessages ? 0.45 : 1 }}
-        contentContainerStyle={{ padding: spacing[5], paddingBottom: spacing[6] }}
+        contentContainerStyle={{ paddingTop: spacing[5], paddingLeft: insets.left + spacing[5], paddingRight: insets.right + spacing[5], paddingBottom: spacing[6] }}
         keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={theme.textMd} />
@@ -675,7 +675,7 @@ export function WispThreadScreen({ route, navigation }: Props): React.JSX.Elemen
         </View>
       ) : null}
 
-      <View style={{ paddingBottom: insets.bottom }}>
+      <View style={{ paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }}>
         <Composer
           onSend={(text) => void onSend(text)}
           disabled={!replyEnabled(thread.grant.status, session.status)}

@@ -1,5 +1,8 @@
+import { SupportToolActions, type SupportToolRoute } from './SupportToolActions';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { classifyLayoutTier, getAdaptiveContainerMaxWidth } from '../../lib/adaptiveLayout';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 
 import {
   getDeviceMetrics,
@@ -24,6 +27,7 @@ import { formatCountLabel, formatDetailValue, formatIpValue, formatOsVersionValu
 
 interface Props {
   route: { params: { device: Device } };
+  navigation: { navigate: (screen: SupportToolRoute, params: { device: Device }) => void };
 }
 
 /**
@@ -201,7 +205,7 @@ function ActionButton({
   );
 }
 
-export function DeviceDetailScreen({ route }: Props) {
+export function DeviceDetailScreen({ route, navigation }: Props) {
   const theme = useApprovalTheme('dark');
   const { device } = route.params;
   const [metrics, setMetrics] = useState<Device['metrics']>(device.metrics);
@@ -277,13 +281,21 @@ export function DeviceDetailScreen({ route }: Props) {
   }
 
   const offline = device.status === 'offline';
+  const { width, height } = useWindowDimensions();
+  const insets = useEffectiveSafeAreaInsets();
+  const maxContentWidth = getAdaptiveContainerMaxWidth(classifyLayoutTier(width, height));
 
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: theme.bg0 }}
       contentContainerStyle={{
-        padding: spacing[6],
-        paddingBottom: spacing[10],
+        paddingTop: spacing[6],
+        paddingLeft: insets.left + spacing[6],
+        paddingRight: insets.right + spacing[6],
+        paddingBottom: insets.bottom + spacing[10],
+        ...(maxContentWidth
+          ? { maxWidth: maxContentWidth, width: '100%', alignSelf: 'center' as const }
+          : {}),
       }}
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing[2] }}>
@@ -303,6 +315,8 @@ export function DeviceDetailScreen({ route }: Props) {
       <Text style={[type.title, { color: theme.textHi, marginTop: spacing[3] }]}>
         {device.name}
       </Text>
+
+      <SupportToolActions device={device} open={screen => navigation.navigate(screen, { device })} />
 
       <View style={{ marginTop: spacing[5] }}>
         {device.hostname ? (
