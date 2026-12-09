@@ -21,6 +21,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RTCView } from 'react-native-webrtc';
 import NetInfo from '@react-native-community/netinfo';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
@@ -73,6 +74,8 @@ import {
 } from '../../services/remote/viewportMath';
 import { reactNativeWebRTCAdapter } from '../../services/remote/webrtcAdapter';
 import { palette, radii, spacing, type } from '../../theme';
+import { DEFAULT_MOUSE_PREFS, MOUSE_PREF_KEY, parseMousePreferences, VirtualMouseInput, type MousePreferences, type MouseRect } from '../../services/remote/virtualMouse';
+import { VirtualMouseOverlay } from './VirtualMouseOverlay';
 import { FloatingToolbar } from './FloatingToolbar';
 import {
   KeyboardAccessoryBar,
@@ -146,6 +149,19 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   const [monitorPickerOpen, setMonitorPickerOpen] = useState(false);
   const [modifiers, setModifiers] = useState(createInitialModifiers);
   const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
+  const [mousePrefs, setMousePrefs] = useState<MousePreferences>(DEFAULT_MOUSE_PREFS);
+  const [mousePrefsLoaded, setMousePrefsLoaded] = useState(false);
+  const [toolbarBounds, setToolbarBounds] = useState<MouseRect | null>(null);
+  useEffect(() => {
+    let active = true;
+    void AsyncStorage.getItem(MOUSE_PREF_KEY).then(raw => { if (active) setMousePrefs(parseMousePreferences(raw)); }).catch(() => {}).finally(() => { if (active) setMousePrefsLoaded(true); });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (!mousePrefsLoaded) return;
+    const timeout = setTimeout(() => { void AsyncStorage.setItem(MOUSE_PREF_KEY, JSON.stringify(mousePrefs)).catch(() => {}); }, 200);
+    return () => clearTimeout(timeout);
+  }, [mousePrefs, mousePrefsLoaded]);
   const [toolbarPos, setToolbarPos] = useState(() =>
     clampToolbarPosition(
       { x: insets.left + 12, y: insets.top + 8 },
@@ -504,6 +520,23 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   );
 
   const activeCursor = snap.remoteCursor?.visible ? snap.remoteCursor : cursorPos;
+  const mouseCursorRef = useRef(activeCursor);
+  mouseCursorRef.current = activeCursor;
+  const mouseInput = useMemo(() => new VirtualMouseInput(() => remoteSessionController.getHandle(), () => mouseCursorRef.current), []);
+  const releaseMouse = useCallback(() => {
+    mouseInput.release();
+    setModifiers(createInitialModifiers());
+    if (remoteSessionController.getSnapshot().dragLocked) remoteSessionController.setDragLocked(false);
+  }, [mouseInput]);
+  const toggleMouseDrag = useCallback(() => {
+    const locked = remoteSessionController.getSnapshot().dragLocked;
+    if (locked) releaseMouse();
+    else if (mouseInput.setDrag(true)) remoteSessionController.setDragLocked(true);
+  }, [mouseInput, releaseMouse]);
+  useEffect(() => {
+    if (snap.sessionState !== 'connected' || appState !== 'active' || !mousePrefs.visible) releaseMouse();
+  }, [snap.sessionState, appState, mousePrefs.visible, releaseMouse]);
+  useEffect(() => () => releaseMouse(), [releaseMouse]);
 
   const keyboardShiftY = useMemo(() => {
     if (!keyboardOpen || keyboardObstructionHeight <= 0) return 0;
@@ -827,6 +860,9 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
       {/* Floating Repositionable HUD */}
       {!showFailureCard && !isBackgroundProtected ? (
         <FloatingToolbar
+          mouseVisible={mousePrefs.visible}
+          onToggleMouse={() => { releaseMouse(); setMousePrefs(p => ({ ...p, visible: !p.visible })); }}
+          onBoundsChange={setToolbarBounds}
           tier={tier}
           position={toolbarPos}
           viewport={windowDims}
@@ -849,7 +885,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
               snap.inputMode === 'trackpad' ? 'direct' : 'trackpad',
             )
           }
-          onToggleDragLock={() => remoteSessionController.setDragLocked(!snap.dragLocked)}
+          onToggleDragLock={toggleMouseDrag}
           onToggleKeyboard={() => dispatchKeyboardLifecycle({ type: 'toggle_requested' })}
           onToggleSpecialKeys={() => setSpecialKeysOpen((v) => !v)}
           onOpenMonitorPicker={() => setMonitorPickerOpen(true)}
@@ -900,6 +936,13 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
           onResetZoom={() => applyTransform(IDENTITY_TRANSFORM)}
           onDisconnect={() => void handleDisconnect()}
         />
+      ) : null}
+
+      {mousePrefs.visible && !showFailureCard && !isBackgroundProtected ? (
+        <VirtualMouseOverlay prefs={mousePrefs} onPreferences={setMousePrefs} viewport={windowDims}
+          insets={effectiveToolbarInsets} toolbar={toolbarBounds} input={mouseInput}
+          enabled={snap.sessionState === 'connected'} dragLocked={snap.dragLocked}
+          onToggleDrag={toggleMouseDrag} onRelease={releaseMouse} />
       ) : null}
 
       {/* Keyboard & Sticky Modifier Accessory Bar */}

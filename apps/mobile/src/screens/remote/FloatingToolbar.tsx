@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PanResponder,
   Pressable,
@@ -9,6 +9,7 @@ import {
 
 import type { AdaptiveLayoutTier, Point2D, SafeAreaInsetsLike, Size2D } from '../../lib/adaptiveLayout';
 import { clampToolbarPosition } from '../../lib/adaptiveLayout';
+import type { MouseRect } from '../../services/remote/virtualMouse';
 import type { ClipboardPolicyState } from '../../services/remote/clipboardSync';
 import { QUALITY_PRESETS, type QualityPreset } from '../../services/remote/qualityManager';
 import type { InputMode } from '../../services/remote/remoteSessionController';
@@ -16,6 +17,9 @@ import type { ConnectionMetrics } from '../../services/remote/types';
 import { palette, radii, spacing, type } from '../../theme';
 
 interface Props {
+  mouseVisible: boolean;
+  onToggleMouse: () => void;
+  onBoundsChange: (bounds: MouseRect) => void;
   tier: AdaptiveLayoutTier;
   position: Point2D;
   viewport: Size2D;
@@ -48,6 +52,9 @@ interface Props {
 }
 
 export function FloatingToolbar({
+  mouseVisible,
+  onToggleMouse,
+  onBoundsChange,
   tier,
   position,
   viewport,
@@ -89,6 +96,8 @@ export function FloatingToolbar({
   const textLo = isDark ? '#9A9AA4' : '#5E5E68';
   const chipBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
   const activeBg = palette.brand.base;
+
+  useEffect(() => { onBoundsChange({ ...position, ...size }); }, [position.x, position.y, size.width, size.height, onBoundsChange]);
 
   const dragOrigin = useRef(position);
   const dragContext = useRef({ position, size, viewport, insets, onPositionChange });
@@ -264,6 +273,7 @@ export function FloatingToolbar({
           gap: spacing[2],
         }}
       >
+        <ToolbarButton label="Mouse" active={mouseVisible} chipBg={chipBg} activeBg={activeBg} textColor={textHi} onPress={onToggleMouse} />
         <ToolbarButton
           label={inputMode === 'trackpad' ? 'Trackpad' : 'Direct'}
           active={false}

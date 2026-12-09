@@ -8,6 +8,7 @@ const remoteScreens = [
   'RemoteDesktopScreen.tsx',
   'useRemoteDesktopGestures.ts',
   'FloatingToolbar.tsx',
+  'VirtualMouseOverlay.tsx',
   'KeyboardAccessoryBar.tsx',
   'MonitorPickerModal.tsx',
 ];
@@ -64,5 +65,26 @@ describe('remote desktop worklet & runtime boundary safety', () => {
       );
       expect(mathSrc, `viewportMath.${fn} must declare 'worklet'`).toMatch(pattern);
     }
+  });
+});
+
+// The mouse uses native RN responders, outside the desktop recognizer, so it cannot
+// accidentally invoke desktop gestures or capture non-shareable objects in a worklet.
+describe('virtual mouse gesture isolation', () => {
+  it('keeps overlay gestures on the RN runtime with dedicated move and wheel responders', () => {
+    const src = readFileSync(resolve(here, 'VirtualMouseOverlay.tsx'), 'utf8');
+    expect(src).not.toMatch(/GestureDetector|useSharedValue|scheduleOnRN|['"]worklet['"]/);
+    expect(src).toContain('...move.panHandlers');
+    expect(src).toContain('...wheel.panHandlers');
+    expect(src).toContain('onStartShouldSetResponder={() => true}');
+    expect(src).toContain('onPanResponderTerminate: () => latest.current.props.onRelease()');
+    expect(src).toContain('!wheelMoved.current && c.enabled');
+  });
+  it('renders controls after the desktop gesture canvas and wires shared cleanup', () => {
+    const src = readFileSync(resolve(here, 'RemoteDesktopScreen.tsx'), 'utf8');
+    expect(src.indexOf('<VirtualMouseOverlay')).toBeGreaterThan(src.lastIndexOf('</GestureDetector>'));
+    expect(src).toContain('onToggleDragLock={toggleMouseDrag}');
+    expect(src).toContain('onToggleDrag={toggleMouseDrag} onRelease={releaseMouse}');
+    expect(src).toContain("snap.sessionState !== 'connected' || appState !== 'active' || !mousePrefs.visible");
   });
 });
