@@ -10,7 +10,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { classifyLayoutTier, getAdaptiveContainerMaxWidth } from '../../lib/adaptiveLayout';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -91,13 +91,17 @@ function DeviceRow({ device, onPress }: { device: Device; onPress: () => void })
  * org drill-down, so a tech who wanted to scan the fleet had nowhere to go.
  */
 export function DevicesListScreen() {
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const maxContentWidth = getAdaptiveContainerMaxWidth(classifyLayoutTier(width, height));
   const navigation = useNavigation<Nav>();
   const route = useRoute<ScreenRoute>();
   const orgId = route.params?.orgId ?? null;
   const orgName = route.params?.orgName ?? null;
+
+  useEffect(() => {
+    navigation.setOptions({ title: orgName ?? 'Devices' });
+  }, [navigation, orgName]);
 
   const [devices, setDevices] = useState<Device[]>([]);
   const [loading, setLoading] = useState(true);
@@ -157,7 +161,7 @@ export function DevicesListScreen() {
   );
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + spacing['2'] }]}>
+    <View style={[styles.screen, { paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: insets.bottom }]}>
       <View
         style={[
           { flex: 1 },
@@ -166,8 +170,6 @@ export function DevicesListScreen() {
             : undefined,
         ]}
       >
-      <Text style={styles.title}>{orgName ?? 'Devices'}</Text>
-
       <TextInput
         value={query}
         onChangeText={setQuery}

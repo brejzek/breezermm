@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, FlatList, Modal, Pressable, Text, View } from 'react-native';
 import * as Sentry from '@sentry/react-native';
 
+import { useEffectiveSafeAreaInsets } from '../../../lib/useEffectiveSafeAreaInsets';
 import { useApprovalTheme, radii, spacing, type } from '../../../theme';
 import { listAiSessions, type AiSessionListItem } from '../../../services/aiChat';
 import { relativeTime } from '../../../lib/relativeTime';
@@ -14,6 +15,7 @@ interface Props {
 
 export function SessionsSheet({ visible, onCancel, onSelect }: Props) {
   const theme = useApprovalTheme('dark');
+  const insets = useEffectiveSafeAreaInsets();
   const [sessions, setSessions] = useState<AiSessionListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,7 +46,9 @@ export function SessionsSheet({ visible, onCancel, onSelect }: Props) {
             borderTopLeftRadius: radii.xl,
             borderTopRightRadius: radii.xl,
             paddingTop: spacing[5],
-            paddingBottom: spacing[10],
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+            paddingBottom: Math.max(spacing[10], insets.bottom + spacing[4]),
             maxHeight: '70%',
           }}
         >

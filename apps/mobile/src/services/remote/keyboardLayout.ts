@@ -98,14 +98,13 @@ export function createInitialKeyboardLifecycle(): KeyboardLifecycleState {
 }
 
 /**
- * Normalize safe-area insets across orientation transitions.
+ * Normalize reactive safe-area insets without erasing genuine top/bottom insets
+ * or forcing symmetric left/right edges.
  *
- * On iOS Fabric, `react-native-safe-area-context` can occasionally lag with
- * stale portrait insets (`top >= 44`, `left === 0`, `right === 0`) after
- * rotating a Dynamic Island / notched iPhone into landscape (`width > height`,
- * `height < 500`). Projecting that notch inset onto `left`/`right` and capping
- * `bottom` to the landscape home-indicator height (21pt) guarantees neither the
- * floating toolbar nor the keyboard accessory bar overlaps the Dynamic Island.
+ * Previously a landscape-phone heuristic zeroed `top` whenever `width > height &&
+ * height < 500` and `left === right === 0`, which could strip real top status-bar
+ * insets on wide/compact displays (such as iPhone Duo outer/resized windows) and
+ * force symmetric side insets over asymmetric display geometry.
  */
 export function resolveEffectiveSafeAreaInsets(
   windowDims: Dimensions2D,
@@ -116,17 +115,27 @@ export function resolveEffectiveSafeAreaInsets(
   const safeLeft = Math.max(0, Number.isFinite(insets.left) ? insets.left : 0);
   const safeRight = Math.max(0, Number.isFinite(insets.right) ? insets.right : 0);
 
-  const isLandscapePhone =
+  // Only recover from classic elongated-iPhone landscape Fabric safe-area lag
+  // (aspect ratio >= 1.8, height < 450, stale portrait notch + portrait home
+  // indicator with zero side insets). Never strip top insets or symmetrize
+  // side insets on iPhone Duo (~1.45 aspect ratio), tablets, or asymmetric layouts.
+  const isElongatedLandscapePhone =
     Number.isFinite(windowDims.width) &&
     Number.isFinite(windowDims.height) &&
-    windowDims.width > windowDims.height &&
     windowDims.height > 0 &&
-    windowDims.height < 500;
+    windowDims.height < 450 &&
+    windowDims.width / windowDims.height >= 1.8;
 
-  if (isLandscapePhone && safeLeft === 0 && safeRight === 0 && safeTop >= 44) {
+  if (
+    isElongatedLandscapePhone &&
+    safeLeft === 0 &&
+    safeRight === 0 &&
+    safeTop >= 44 &&
+    safeBottom >= 30
+  ) {
     return {
       top: 0,
-      bottom: safeBottom > 0 ? Math.min(safeBottom, 21) : 0,
+      bottom: Math.min(safeBottom, 21),
       left: safeTop,
       right: safeTop,
     };

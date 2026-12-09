@@ -6,7 +6,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../lib/useEffectiveSafeAreaInsets';
 
 import { useApprovalTheme, palette, radii, spacing, type } from '../theme';
 import { duration, ease } from '../lib/motion';
@@ -31,7 +31,7 @@ interface Props {
  * and swallows no taps.
  */
 export function Toast({ text, kind, onHidden }: Props) {
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const theme = useApprovalTheme('dark');
   const opacity = useSharedValue(0);
   const ty = useSharedValue(-20);
@@ -62,8 +62,8 @@ export function Toast({ text, kind, onHidden }: Props) {
       style={[
         {
           position: 'absolute',
-          left: spacing[6],
-          right: spacing[6],
+          left: insets.left + spacing[6],
+          right: insets.right + spacing[6],
           top: insets.top + spacing[2],
           padding: spacing[4],
           borderRadius: radii.md,

@@ -9,7 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ModalSafeAreaFrame, useEffectiveSafeAreaInsets } from '../../../lib/useEffectiveSafeAreaInsets';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -90,7 +90,7 @@ async function safeOpen(url: string) {
 export function SettingsSheet({ visible, onCancel }: Props) {
   const theme = useApprovalTheme('dark');
   const dispatch = useAppDispatch();
-  const insets = useSafeAreaInsets();
+
   const user = useAppSelector((s) => s.auth.user);
   const pairedDevices = useAppSelector(selectPairedDevices);
   const connectedApps = useAppSelector(selectConnectedApps);
@@ -330,6 +330,7 @@ export function SettingsSheet({ visible, onCancel }: Props) {
 
   return (
     <Modal visible={visible} transparent animationType="none" onRequestClose={onCancel}>
+      <ModalSafeAreaFrame>
       <View style={{ flex: 1, flexDirection: 'row' }}>
         <Animated.View style={[{ flex: 1, backgroundColor: '#000' }, scrimStyle]}>
           <Pressable style={{ flex: 1 }} onPress={onCancel} />
@@ -348,8 +349,7 @@ export function SettingsSheet({ visible, onCancel }: Props) {
           <SheetBody
             user={user}
             theme={theme}
-            insetTop={insets.top}
-            insetBottom={insets.bottom}
+            onClose={onCancel}
             biometricAvailable={biometricAvailable}
             biometricOn={biometricOn}
             pushCopy={notificationsRowCopy(pushRegistration, pushRegistrationReason)}
@@ -382,6 +382,7 @@ export function SettingsSheet({ visible, onCancel }: Props) {
         </Animated.View>
       </View>
 
+      </ModalSafeAreaFrame>
       <ChangePasswordSheet
         visible={passwordOpen}
         onCancel={() => setPasswordOpen(false)}
@@ -394,8 +395,7 @@ export function SettingsSheet({ visible, onCancel }: Props) {
 function SheetBody({
   user,
   theme,
-  insetTop,
-  insetBottom,
+  onClose,
   biometricAvailable,
   biometricOn,
   pushCopy,
@@ -417,8 +417,7 @@ function SheetBody({
 }: {
   user: { name: string; email: string } | null;
   theme: ReturnType<typeof useApprovalTheme>;
-  insetTop: number;
-  insetBottom: number;
+  onClose: () => void;
   biometricAvailable: boolean;
   biometricOn: boolean;
   pushCopy: NotificationsRowCopy;
@@ -441,17 +440,21 @@ function SheetBody({
   // Hidden until the prefs route answers: with Wisp off it 404s, so the
   // section never appears (flag off = no visible change).
   const wispAvailable = useAppSelector(selectWispNudgePrefsAvailable);
+  const insets = useEffectiveSafeAreaInsets();
+  const insetTop = insets.top;
+  const insetBottom = insets.bottom;
+  const insetRight = insets.right;
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1, paddingRight: insetRight }}>
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{
-          paddingTop: insetTop + spacing[6],
+          paddingTop: insetTop + spacing[4],
           paddingBottom: spacing[8],
         }}
         // The bar itself is drawn over by the cap below, so keep the scroll
         // indicator out from under it rather than letting it run to y=0.
-        scrollIndicatorInsets={{ top: insetTop }}
+        scrollIndicatorInsets={{ top: insetTop, right: insetRight }}
       >
         <View
           style={{
@@ -475,6 +478,22 @@ function SheetBody({
               </Text>
             ) : null}
           </View>
+          <Pressable
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="Close Settings"
+            style={({ pressed }) => ({
+              minWidth: 44,
+              minHeight: 44,
+              borderRadius: radii.md,
+              paddingHorizontal: spacing[3],
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: pressed ? theme.bg2 : 'transparent',
+            })}
+          >
+            <Text style={[type.bodyMd, { color: palette.brand.base }]}>Close</Text>
+          </Pressable>
         </View>
 
         <SectionDivider color={theme.border} />

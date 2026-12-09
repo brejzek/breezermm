@@ -7,8 +7,16 @@ import {
   useColorScheme,
 } from 'react-native';
 
-import type { AdaptiveLayoutTier, Point2D, SafeAreaInsetsLike, Size2D } from '../../lib/adaptiveLayout';
-import { clampToolbarPosition } from '../../lib/adaptiveLayout';
+import {
+  type AdaptiveLayoutTier,
+  type Point2D,
+  type SafeAreaInsetsLike,
+  type Size2D,
+} from '../../lib/adaptiveLayout';
+import {
+  clampFloatingControlPosition,
+  computeFloatingControlBounds,
+} from '../../lib/safeAreaLayout';
 import type { MouseRect } from '../../services/remote/virtualMouse';
 import type { ClipboardPolicyState } from '../../services/remote/clipboardSync';
 import { QUALITY_PRESETS, type QualityPreset } from '../../services/remote/qualityManager';
@@ -99,6 +107,30 @@ export function FloatingToolbar({
 
   useEffect(() => { onBoundsChange({ ...position, ...size }); }, [position.x, position.y, size.width, size.height, onBoundsChange]);
 
+  const toolbarBoundsConfig = useMemo(
+    () => computeFloatingControlBounds(viewport, insets, size),
+    [viewport.width, viewport.height, insets.top, insets.right, insets.bottom, insets.left, size.width, size.height],
+  );
+
+  useEffect(() => {
+    const clamped = clampFloatingControlPosition(position, size, viewport, insets);
+    if (clamped.x !== position.x || clamped.y !== position.y) {
+      onPositionChange(clamped);
+    }
+  }, [
+    position.x,
+    position.y,
+    size.width,
+    size.height,
+    viewport.width,
+    viewport.height,
+    insets.top,
+    insets.right,
+    insets.bottom,
+    insets.left,
+    onPositionChange,
+  ]);
+
   const dragOrigin = useRef(position);
   const dragContext = useRef({ position, size, viewport, insets, onPositionChange });
   dragContext.current = { position, size, viewport, insets, onPositionChange };
@@ -111,7 +143,7 @@ export function FloatingToolbar({
     },
     onPanResponderMove: (_, g) => {
       const current = dragContext.current;
-      current.onPositionChange(clampToolbarPosition(
+      current.onPositionChange(clampFloatingControlPosition(
         { x: dragOrigin.current.x + g.dx, y: dragOrigin.current.y + g.dy },
         current.size, current.viewport, current.insets,
       ));
@@ -143,6 +175,7 @@ export function FloatingToolbar({
           position: 'absolute',
           left: position.x,
           top: position.y,
+          maxWidth: toolbarBoundsConfig.maxWidth,
           flexDirection: 'row',
           alignItems: 'center',
           backgroundColor: bg,
@@ -203,7 +236,7 @@ export function FloatingToolbar({
         position: 'absolute',
         left: position.x,
         top: position.y,
-        maxWidth: Math.max(260, viewport.width - insets.left - insets.right - 16),
+        maxWidth: toolbarBoundsConfig.maxWidth,
         backgroundColor: bg,
         borderRadius: radii.xl,
         borderWidth: 1,

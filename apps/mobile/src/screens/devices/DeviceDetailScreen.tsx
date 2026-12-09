@@ -2,6 +2,7 @@ import { SupportToolActions, type SupportToolRoute } from './SupportToolActions'
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { classifyLayoutTier, getAdaptiveContainerMaxWidth } from '../../lib/adaptiveLayout';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 
 import {
   getDeviceMetrics,
@@ -281,14 +282,17 @@ export function DeviceDetailScreen({ route, navigation }: Props) {
 
   const offline = device.status === 'offline';
   const { width, height } = useWindowDimensions();
+  const insets = useEffectiveSafeAreaInsets();
   const maxContentWidth = getAdaptiveContainerMaxWidth(classifyLayoutTier(width, height));
 
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: theme.bg0 }}
       contentContainerStyle={{
-        padding: spacing[6],
-        paddingBottom: spacing[10],
+        paddingTop: spacing[6],
+        paddingLeft: insets.left + spacing[6],
+        paddingRight: insets.right + spacing[6],
+        paddingBottom: insets.bottom + spacing[10],
         ...(maxContentWidth
           ? { maxWidth: maxContentWidth, width: '100%', alignSelf: 'center' as const }
           : {}),

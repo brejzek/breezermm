@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   AppState,
   type AppStateStatus,
   Keyboard,
@@ -18,7 +19,12 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
+import { clampFloatingControlPosition } from '../../lib/safeAreaLayout';
+import {
+  shouldConfirmRemoteDesktopDisconnect,
+  shouldEnableRemoteDesktopSwipeBack,
+} from '../../navigation/navigationGesturePolicy';
 import { RTCView } from 'react-native-webrtc';
 import NetInfo from '@react-native-community/netinfo';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -30,7 +36,6 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import { Spinner } from '../../components/Spinner';
 import { useToast } from '../../components/toast/ToastHost';
 import {
-  clampToolbarPosition,
   classifyLayoutTier,
   defaultInputModeForTier,
 } from '../../lib/adaptiveLayout';
@@ -86,7 +91,11 @@ import { useRemoteDesktopGestures } from './useRemoteDesktopGestures';
 
 interface Props {
   route: { params: { device: Device } };
-  navigation: { goBack: () => void };
+  navigation: {
+    goBack: () => void;
+    setOptions?: (options: { gestureEnabled?: boolean }) => void;
+    addListener?: (event: 'beforeRemove', listener: () => void) => () => void;
+  };
 }
 
 function statusLabel(state: RemoteSessionState, deviceName: string): string {
@@ -124,7 +133,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   const { device } = route.params;
   const toast = useToast();
   const windowDims = useWindowDimensions();
-  const rawInsets = useSafeAreaInsets();
+  const rawInsets = useEffectiveSafeAreaInsets();
   const insets = useMemo(
     () => resolveEffectiveSafeAreaInsets(windowDims, rawInsets),
     [windowDims, rawInsets],
@@ -163,7 +172,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     return () => clearTimeout(timeout);
   }, [mousePrefs, mousePrefsLoaded]);
   const [toolbarPos, setToolbarPos] = useState(() =>
-    clampToolbarPosition(
+    clampFloatingControlPosition(
       { x: insets.left + 12, y: insets.top + 8 },
       { width: 280, height: 96 },
       windowDims,
@@ -417,12 +426,19 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     [insets, keyboardObstructionHeight],
   );
 
-  // Clamp toolbar inside safe areas & above keyboard on window/insets/keyboard changes
+  // Clamp toolbar inside safe areas & above keyboard using actual measured size
+  const toolbarWidth = toolbarBounds?.width ?? 280;
+  const toolbarHeight = toolbarBounds?.height ?? 96;
   useEffect(() => {
     setToolbarPos((cur) =>
-      clampToolbarPosition(cur, { width: 280, height: 96 }, windowDims, effectiveToolbarInsets),
+      clampFloatingControlPosition(
+        cur,
+        { width: toolbarWidth, height: toolbarHeight },
+        windowDims,
+        effectiveToolbarInsets,
+      ),
     );
-  }, [windowDims, effectiveToolbarInsets]);
+  }, [windowDims, effectiveToolbarInsets, toolbarWidth, toolbarHeight]);
 
   const remoteDims: Dimensions2D = useMemo(() => {
     if (snap.monitors.remoteWidth > 0 && snap.monitors.remoteHeight > 0) {
@@ -593,11 +609,33 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
     ],
   }));
 
-  const handleDisconnect = useCallback(async () => {
+  const cleanupBeforeLeaving = useCallback(() => {
     dispatchKeyboardLifecycle({ type: 'dismiss_requested' });
+    releaseMouse();
+    releaseRemoteModifiers();
+    arbiterRef.current?.suppressAndRelease(buildGestureContext());
+  }, [buildGestureContext, dispatchKeyboardLifecycle, releaseMouse, releaseRemoteModifiers]);
+
+  const performDisconnect = useCallback(async () => {
+    cleanupBeforeLeaving();
     await remoteSessionController.disconnect();
     navigation.goBack();
-  }, [dispatchKeyboardLifecycle, navigation]);
+  }, [cleanupBeforeLeaving, navigation]);
+
+  const handleDisconnect = useCallback(() => {
+    if (shouldConfirmRemoteDesktopDisconnect(snap.sessionState)) {
+      Alert.alert(
+        'End remote session?',
+        `Disconnect from ${device.name}?`,
+        [
+          { text: 'Stay', style: 'cancel' },
+          { text: 'End Session', style: 'destructive', onPress: () => void performDisconnect() },
+        ],
+      );
+      return;
+    }
+    void performDisconnect();
+  }, [device.name, performDisconnect, snap.sessionState]);
 
   const handleRetry = useCallback(() => {
     void remoteSessionController.startNewSession(
@@ -626,6 +664,19 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
   const showFailureCard =
     (snap.sessionState === 'error' || snap.sessionState === 'ended') &&
     snap.errorMessage !== null;
+
+  const swipeBackEnabled = shouldEnableRemoteDesktopSwipeBack(snap.sessionState, showFailureCard);
+  useEffect(() => {
+    navigation.setOptions?.({ gestureEnabled: swipeBackEnabled });
+  }, [navigation, swipeBackEnabled]);
+
+  useEffect(() => {
+    if (!navigation.addListener) return;
+    return navigation.addListener('beforeRemove', () => {
+      cleanupBeforeLeaving();
+      void remoteSessionController.disconnect();
+    });
+  }, [cleanupBeforeLeaving, navigation]);
 
   const animatedCursorStyle = useAnimatedStyle(() => {
     const point = remoteToScreen(
@@ -743,7 +794,10 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
             inset: 0,
             justifyContent: 'center',
             alignItems: 'center',
-            padding: spacing[6],
+            paddingTop: insets.top + spacing[6],
+            paddingBottom: insets.bottom + spacing[6],
+            paddingLeft: insets.left + spacing[6],
+            paddingRight: insets.right + spacing[6],
             backgroundColor: palette.dark.bg0,
           }}
         >
@@ -775,7 +829,10 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
             inset: 0,
             justifyContent: 'center',
             alignItems: 'center',
-            padding: spacing[6],
+            paddingTop: insets.top + spacing[6],
+            paddingBottom: insets.bottom + spacing[6],
+            paddingLeft: insets.left + spacing[6],
+            paddingRight: insets.right + spacing[6],
             backgroundColor: palette.dark.bg0,
           }}
         >
@@ -813,7 +870,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
                 </Pressable>
               ) : null}
               <Pressable
-                onPress={() => void handleDisconnect()}
+                onPress={() => void performDisconnect()}
                 style={{
                   flex: 1,
                   minHeight: 44,
@@ -839,6 +896,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
             position: 'absolute',
             bottom: Math.max(insets.bottom, keyboardObstructionHeight) + 24,
             alignSelf: 'center',
+            maxWidth: Math.max(200, windowDims.width - insets.left - insets.right - spacing[8]),
             flexDirection: 'row',
             alignItems: 'center',
             gap: spacing[2],
@@ -934,7 +992,7 @@ export function RemoteDesktopScreen({ route, navigation }: Props) {
             )
           }
           onResetZoom={() => applyTransform(IDENTITY_TRANSFORM)}
-          onDisconnect={() => void handleDisconnect()}
+          onDisconnect={handleDisconnect}
         />
       ) : null}
 

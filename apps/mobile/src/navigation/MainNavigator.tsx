@@ -32,6 +32,12 @@ import { TimerBar } from '../components/TimerBar';
 import { ArrivalPromptHost } from '../screens/time/ArrivalPromptHost';
 import { isArrivalTab, requestArrivalCheck } from '../screens/time/arrivalTrigger';
 import { palette, fontFamily } from '../theme';
+import {
+  MAIN_ROOT_STACK_OPTIONS,
+  REMOTE_FILES_PUSH_OPTIONS,
+  REMOTE_TOOL_PUSH_OPTIONS,
+  STANDARD_STACK_SCREEN_OPTIONS,
+} from './navigationGesturePolicy';
 import type { Alert, Device } from '../services/api';
 
 export type SystemsStackParamList = {
@@ -132,17 +138,7 @@ const SystemsStack = createNativeStackNavigator<SystemsStackParamList>();
 const TicketsStack = createNativeStackNavigator<TicketsStackParamList>();
 const TimeStack = createNativeStackNavigator<TimeStackParamList>();
 
-const stackScreenOptions = {
-  headerStyle: { backgroundColor: palette.dark.bg0 },
-  headerShadowVisible: false,
-  headerTintColor: palette.dark.textHi,
-  headerTitleStyle: {
-    fontFamily: fontFamily.sansSemiBold,
-    fontSize: 17,
-    color: palette.dark.textHi,
-  },
-  contentStyle: { backgroundColor: palette.dark.bg0 },
-} as const;
+const stackScreenOptions = STANDARD_STACK_SCREEN_OPTIONS;
 
 function HomeStackNavigator() {
   return (
@@ -201,19 +197,7 @@ function TimeStackNavigator() {
 
 function SystemsStackNavigator() {
   return (
-    <SystemsStack.Navigator
-      screenOptions={{
-        headerStyle: { backgroundColor: palette.dark.bg0 },
-        headerShadowVisible: false,
-        headerTintColor: palette.dark.textHi,
-        headerTitleStyle: {
-          fontFamily: fontFamily.sansSemiBold,
-          fontSize: 17,
-          color: palette.dark.textHi,
-        },
-        contentStyle: { backgroundColor: palette.dark.bg0 },
-      }}
-    >
+    <SystemsStack.Navigator screenOptions={stackScreenOptions}>
       <SystemsStack.Screen
         name="Systems"
         component={SystemsScreen}
@@ -222,14 +206,10 @@ function SystemsStackNavigator() {
       <SystemsStack.Screen
         name="SystemsDevices"
         component={DevicesListScreen}
-        // `title` still drives the BACK BUTTON label on whatever screen gets
-        // pushed on top of this one, even with the header itself hidden here —
-        // react-navigation falls back to the raw ROUTE NAME ("SystemsDevices",
-        // no space) when a headerless screen has no title. Every other
-        // headerless route in this file (Systems, Tickets, Timesheet) happens
-        // to already be a single readable word, so this is the only one that
-        // needed an explicit title.
-        options={{ headerShown: false, title: 'Devices' }}
+        // Native header shown on pushed list screens so iOS provides a native
+        // safe-area-aligned back button and consistent interactive swipe-back
+        // transitions from both SystemsDevices and SystemsDeviceDetail.
+        options={{ headerShown: true, title: 'Devices' }}
       />
       <SystemsStack.Screen
         name="SystemsAlertDetail"
@@ -355,19 +335,11 @@ function MainTabsNavigator() {
 
 export function MainNavigator() {
   return (
-    <MainRootStack.Navigator screenOptions={{ headerShown: false }}>
+    <MainRootStack.Navigator screenOptions={MAIN_ROOT_STACK_OPTIONS}>
       <MainRootStack.Screen name="MainTabs" component={MainTabsNavigator} />
-      <MainRootStack.Screen name="Terminal" component={TerminalScreen} options={{ presentation: 'fullScreenModal', gestureEnabled: false }} />
-      <MainRootStack.Screen name="RemoteFiles" component={RemoteFilesScreen} options={{ presentation: 'fullScreenModal', gestureEnabled: false }} />
-      <MainRootStack.Screen
-        name="RemoteDesktop"
-        component={RemoteDesktopScreen}
-        options={{
-          presentation: 'fullScreenModal',
-          gestureEnabled: false,
-          headerShown: false,
-        }}
-      />
+      <MainRootStack.Screen name="Terminal" component={TerminalScreen} options={REMOTE_TOOL_PUSH_OPTIONS} />
+      <MainRootStack.Screen name="RemoteFiles" component={RemoteFilesScreen} options={REMOTE_FILES_PUSH_OPTIONS} />
+      <MainRootStack.Screen name="RemoteDesktop" component={RemoteDesktopScreen} options={REMOTE_TOOL_PUSH_OPTIONS} />
     </MainRootStack.Navigator>
   );
 }

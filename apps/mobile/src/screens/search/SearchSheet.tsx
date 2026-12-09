@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import Svg, { Circle, Line } from 'react-native-svg';
 
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
 import { useApprovalTheme, palette, radii, spacing, type } from '../../theme';
 import type { MobileSearchResult } from '../../services/search';
 import { track } from '../../lib/analytics';
@@ -76,6 +77,7 @@ function ResultRow({
   onPress: () => void;
 }) {
   const theme = useApprovalTheme('dark');
+  const insets = useEffectiveSafeAreaInsets();
   const dot = kindColor(result);
 
   return (
@@ -165,6 +167,7 @@ function SkeletonRow({ borderColor, bg }: { borderColor: string; bg: string }) {
 export function SearchSheet({ visible, onCancel, onSelect }: Props) {
   const theme = useApprovalTheme('dark');
   const { query, results, loading, error, setQuery, clear } = useSearch();
+  const insets = useEffectiveSafeAreaInsets();
   const inputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
 
   // Auto-focus on open. iOS needs a tick after the modal animation begins
@@ -217,7 +220,9 @@ export function SearchSheet({ visible, onCancel, onSelect }: Props) {
               borderTopLeftRadius: radii.xl,
               borderTopRightRadius: radii.xl,
               paddingTop: spacing[5],
-              paddingBottom: spacing[10],
+              paddingLeft: insets.left,
+              paddingRight: insets.right,
+              paddingBottom: Math.max(spacing[10], insets.bottom + spacing[4]),
               maxHeight: '80%',
             }}
           >

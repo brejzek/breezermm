@@ -3,21 +3,22 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { WebView, type DomWebViewRef } from '@expo/dom-webview';
 import * as Clipboard from 'expo-clipboard';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
+import { shouldConfirmTerminalDisconnect, shouldEnableTerminalSwipeBack } from '../../navigation/navigationGesturePolicy';
 import type { Device } from '../../services/api';
 import { useSupportToolAccess } from '../../lib/useSupportToolAccess';
 import { TerminalSession, type TerminalStatus } from '../../services/terminal/TerminalSession';
 import { MAX_INPUT_CHARACTERS, MAX_OUTPUT_CHARACTERS, requiresPasteConfirmation, TERMINAL_KEYS } from '../../services/terminal/protocol';
 import { rendererMessage, terminalHtml } from './terminalHtml';
 
-interface Props { route: { params: { device: Device } }; navigation: { goBack: () => void } }
+interface Props { route: { params: { device: Device } }; navigation: { goBack: () => void; setOptions?: (options: { gestureEnabled?: boolean }) => void } }
 const TERMINAL_SOURCE = { uri: `data:text/html;charset=utf-8,${encodeURIComponent(terminalHtml())}` };
 
 export function TerminalScreen({ route, navigation }: Props) {
     useRemoteToolPrivacy();
   const { device } = route.params;
   const access = useSupportToolAccess();
-  const insets = useSafeAreaInsets();
+  const insets = useEffectiveSafeAreaInsets();
   const web = useRef<DomWebViewRef | null>(null);
   const [status, setStatus] = useState<TerminalStatus>('disconnected');
   const [notice, setNotice] = useState('Connect to start a new shell.');
@@ -83,6 +84,29 @@ export function TerminalScreen({ route, navigation }: Props) {
     }
   }, [access.loading, access.terminal, inject]);
 
+  useEffect(() => {
+    navigation.setOptions?.({ gestureEnabled: shouldEnableTerminalSwipeBack(status) });
+  }, [navigation, status]);
+
+  const handleClose = useCallback(() => {
+    const leave = () => {
+      void session.current?.disconnect();
+      navigation.goBack();
+    };
+    if (shouldConfirmTerminalDisconnect(status)) {
+      Alert.alert(
+        'Disconnect terminal?',
+        'Closing will disconnect the active remote shell session.',
+        [
+          { text: 'Stay', style: 'cancel' },
+          { text: 'Disconnect', style: 'destructive', onPress: leave },
+        ],
+      );
+      return;
+    }
+    leave();
+  }, [navigation, status]);
+
   const send = (data: string) => {
     if (!session.current?.input(data)) Alert.alert('Input unavailable', 'Connect first, or reduce the amount of pasted text.');
   };
@@ -127,15 +151,15 @@ export function TerminalScreen({ route, navigation }: Props) {
   const connected = status === 'connected';
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={0}>
-      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
+      <View style={[styles.header, { paddingTop: insets.top + 8, paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }]}>
         <View style={styles.titleRow}>
         <Text style={[styles.device, { flex: 1 }]} numberOfLines={1}>{device.hostname || device.name}</Text>
-        {button('Close', () => { void session.current?.disconnect(); navigation.goBack(); })}
+        {button('Close', handleClose)}
         </View>
         <Text style={styles.context}>{/windows/i.test(device.os || '') ? 'PowerShell' : 'Default Unix shell'} · Agent service account</Text>
         <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>
       </View>
-      <ScrollView horizontal style={styles.actions} contentContainerStyle={styles.actionContent} keyboardShouldPersistTaps="always">
+      <ScrollView horizontal style={styles.actions} contentContainerStyle={[styles.actionContent, { paddingLeft: insets.left + 8, paddingRight: insets.right + 8 }]} keyboardShouldPersistTaps="always">
         {button(status === 'connecting' ? 'Cancel' : connected ? 'Disconnect' : 'Connect', () => {
           if (connected || status === 'connecting') void session.current?.disconnect();
           else if (access.terminal && device.status !== 'offline') void session.current?.connect(device.id);
@@ -157,11 +181,11 @@ export function TerminalScreen({ route, navigation }: Props) {
         {button('A−', () => { const size = Math.max(10, fontSize - 1); setFontSize(size); inject({ type: 'font', size }); })}
         {button('A+', () => { const size = Math.min(28, fontSize + 1); setFontSize(size); inject({ type: 'font', size }); })}
       </ScrollView>
-      <WebView ref={web} style={styles.terminal} source={TERMINAL_SOURCE} useExpoModulesBridge={false} webviewDebuggingEnabled={false}
+      <View style={[styles.terminalWrap, { paddingLeft: insets.left, paddingRight: insets.right }]}><WebView ref={web} style={styles.terminal} source={TERMINAL_SOURCE} useExpoModulesBridge={false} webviewDebuggingEnabled={false}
         hideKeyboardAccessoryView onMessage={(event) => onMessage(event.nativeEvent.data)}
         onContentProcessDidTerminate={() => { rendererReady.current = false; setRendererAvailable(false); void session.current?.disconnect(); setNotice('Terminal renderer stopped. Leave and reopen Terminal.'); }}
-      />
-      <ScrollView horizontal style={styles.shortcuts} contentContainerStyle={[styles.actionContent, { paddingBottom: Math.max(insets.bottom, 6) }]} keyboardShouldPersistTaps="always">
+      /></View>
+      <ScrollView horizontal style={styles.shortcuts} contentContainerStyle={[styles.actionContent, { paddingLeft: insets.left + 8, paddingRight: insets.right + 8, paddingBottom: Math.max(insets.bottom, 6) }]} keyboardShouldPersistTaps="always">
         {Object.entries(TERMINAL_KEYS).map(([label, data]) => button(label, () => send(data), !connected))}
       </ScrollView>
     </KeyboardAvoidingView>
@@ -170,7 +194,7 @@ export function TerminalScreen({ route, navigation }: Props) {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#071217' },
-  header: { paddingHorizontal: 16, paddingVertical: 8 },
+  header: { paddingVertical: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   device: { color: '#e4edef', fontSize: 18, fontWeight: '600' },
   context: { color: '#aec0c8', fontSize: 12, marginTop: 3 },
@@ -179,5 +203,6 @@ const styles = StyleSheet.create({
   actionContent: { paddingHorizontal: 8, paddingVertical: 4, gap: 6, alignItems: 'flex-start' },
   button: { minWidth: 44, minHeight: 44, borderRadius: 8, backgroundColor: '#17313b', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12 },
   buttonText: { color: '#e4edef', fontSize: 14 }, disabled: { opacity: 0.4 },
+  terminalWrap: { flex: 1, backgroundColor: '#071217' },
   terminal: { flex: 1, backgroundColor: '#071217' },
 });

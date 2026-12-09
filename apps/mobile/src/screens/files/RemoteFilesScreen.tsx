@@ -4,7 +4,8 @@ import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Mod
 import { Directory, File, Paths } from 'expo-file-system';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ModalSafeAreaFrame, useEffectiveSafeAreaInsets } from '../../lib/useEffectiveSafeAreaInsets';
+import { shouldConfirmRemoteFilesClose, shouldEnableRemoteFilesSwipeBack } from '../../navigation/navigationGesturePolicy';
 import { ApiError, API_CORE_PREFIX, FALLBACK_API_BASE_URL, getAuthImageHeaders, type Device } from '../../services/api';
 import { getServerUrl } from '../../services/serverConfig';
 import { currentSessionGeneration } from '../../services/sessionGeneration';
@@ -13,14 +14,14 @@ import { assertTransferSize, childPath, isTextPreview, MAX_DOWNLOAD_BYTES, MAX_P
 import { useSupportToolAccess } from '../../lib/useSupportToolAccess';
 import { useApprovalTheme } from '../../theme';
 
-interface Props { route: { params: { device: Device } }; navigation: { goBack: () => void } }
+interface Props { route: { params: { device: Device } }; navigation: { goBack: () => void; setOptions?: (options: { gestureEnabled?: boolean }) => void } }
 type Prompt = { title: string; initial: string; submit: (value: string) => Promise<void> };
 /** Independent command-backed file access. No desktop session or retained filesystem transcript. */
 export function RemoteFilesScreen({ route, navigation }: Props) {
     useRemoteToolPrivacy();
     const { device } = route.params;
     const theme = useApprovalTheme();
-    const insets = useSafeAreaInsets();
+    const insets = useEffectiveSafeAreaInsets();
     const { width } = useWindowDimensions();
     const [path, setPath] = useState('');
     const [drives, setDrives] = useState<RemoteDrive[]>([]);
@@ -161,8 +162,28 @@ export function RemoteFilesScreen({ route, navigation }: Props) {
     const button = (label: string, action: () => void, disabled = false, key?: string) => <Pressable key={key ?? label} accessibilityRole="button" accessibilityLabel={label} disabled={disabled || busy || denied || (!access.loading && !access.filesRead)} onPress={action} style={[styles.button, { borderColor: theme.border, opacity: disabled || busy ? 0.4 : 1 }]}><Text style={{ color: theme.brand }}>{label}</Text></Pressable>;
     const crumbs: string[] = [];
     if (path) { let value = path; for (let count = 0; count < 20; count++) { crumbs.unshift(value); const parent = parentPath(value); if (parent === value) break; value = parent; } }
-    return <KeyboardAvoidingView behavior="padding" style={[styles.root, { backgroundColor: theme.bg0, paddingTop: Math.max(16, insets.top), paddingBottom: Math.max(16, insets.bottom) }]}>
-        <View style={styles.header}><Text style={[styles.title, { color: theme.textHi }]}>Files · {device.name}</Text><Pressable accessibilityRole="button" accessibilityLabel="Close File Browser" style={styles.button} onPress={() => { active.current = false; cleanup(); navigation.goBack(); }}><Text style={{ color: theme.brand }}>Close</Text></Pressable></View>
+    useEffect(() => {
+        navigation.setOptions?.({ gestureEnabled: shouldEnableRemoteFilesSwipeBack(busy, prompt !== null) });
+    }, [navigation, busy, prompt]);
+
+    const handleClose = useCallback(() => {
+        const leave = () => { active.current = false; cleanup(); navigation.goBack(); };
+        if (shouldConfirmRemoteFilesClose(busy)) {
+            Alert.alert(
+                'Cancel active operation?',
+                'Closing File Browser will cancel the active transfer or request.',
+                [
+                    { text: 'Stay', style: 'cancel' },
+                    { text: 'Close', style: 'destructive', onPress: leave },
+                ],
+            );
+            return;
+        }
+        leave();
+    }, [busy, cleanup, navigation]);
+
+    return <KeyboardAvoidingView behavior="padding" style={[styles.root, { backgroundColor: theme.bg0, paddingTop: insets.top + 12, paddingBottom: Math.max(16, insets.bottom), paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }]}>
+        <View style={styles.header}><Text style={[styles.title, { color: theme.textHi }]}>Files · {device.name}</Text><Pressable accessibilityRole="button" accessibilityLabel="Close File Browser" style={styles.button} onPress={handleClose}><Text style={{ color: theme.brand }}>Close</Text></Pressable></View>
         <Text style={{ color: theme.textMd }}>Independent file access · agent execution context</Text>
         {(device.organizationName || device.siteName) && <Text style={{ color: theme.textLo }}>{[device.organizationName, device.siteName].filter(Boolean).join(' · ')}</Text>}
         <Text selectable numberOfLines={2} style={{ color: theme.textMd }}>{path || 'Loading filesystem roots…'}</Text>
@@ -185,7 +206,60 @@ export function RemoteFilesScreen({ route, navigation }: Props) {
         </View>
         {selected.length > 0 && <View style={styles.row}><Text style={{ color: theme.textHi }}>{selected.length} selected</Text>{button('Clear', () => setSelected([]))}{button('Copy', () => copyOrMove('copy'), !canWrite)}{button('Move', () => copyOrMove('move'), !canWrite)}{button('Rename', () => ask('Rename item', targets[0]?.name ?? '', async name => { const target = targets[0]; if (!target) return; const destPath = childPath(parentPath(target.path), name); await listFiles(device.id, parentPath(target.path)); if (!alive()) return; confirm('Rename item?', 'The destination may be overwritten; verify it before continuing.', () => execute('move', { items: [{ sourcePath: target.path, destPath }] })); }), !canWrite || selected.length !== 1)}{button('Delete', () => confirm('Move selected items to agent trash?', `${selected.length} item(s) on ${device.name}. Verify these are the intended files.`, () => execute('delete', { paths: selected, permanent: false }, selected.length)), !canDelete)}</View>}
         <Text style={{ color: theme.textLo }}>Downloads ≤1 MiB · uploads ≤4 MiB · hold an item to select. Writes require scripts:execute. No device-side transfer cancellation.</Text>
-        <Modal visible={prompt !== null} transparent animationType="fade" onRequestClose={() => setPrompt(null)}><View style={styles.scrim}><View style={[styles.dialog, { backgroundColor: theme.bg1 }]}><Text style={[styles.title, { color: theme.textHi }]}>{prompt?.title}</Text><TextInput autoFocus autoCapitalize="none" autoCorrect={false} accessibilityLabel={prompt?.title} value={input} onChangeText={setInput} style={[styles.input, { color: theme.textHi, borderColor: theme.border }]} /><View style={styles.row}>{button('Cancel', () => setPrompt(null))}{button('Next', () => { const current = prompt; setPrompt(null); if (current) void current.submit(input).catch(fail); })}</View></View></View></Modal>
+        <Modal visible={prompt !== null} transparent animationType="fade" onRequestClose={() => setPrompt(null)}><ModalSafeAreaFrame><RemoteFilesPromptDialog title={prompt?.title ?? ''} value={input} onChangeText={setInput} theme={theme} onCancel={() => setPrompt(null)} onSubmit={() => { const current = prompt; setPrompt(null); if (current) void current.submit(input).catch(fail); }} /></ModalSafeAreaFrame></Modal>
     </KeyboardAvoidingView>;
 }
-const styles = StyleSheet.create({ root: { flex: 1, padding: 16, gap: 8 }, header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }, title: { fontSize: 20, fontWeight: '600' }, row: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }, button: { minWidth: 44, minHeight: 44, paddingHorizontal: 10, paddingVertical: 12, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, input: { minHeight: 44, borderWidth: 1, borderRadius: 10, padding: 10 }, drives: { flexGrow: 0, maxHeight: 56 }, crumbs: { flexGrow: 0, maxHeight: 56 }, content: { flex: 1 }, split: { flexDirection: 'row', gap: 16 }, list: { flex: 1 }, entry: { minHeight: 60, padding: 12, gap: 5, borderBottomWidth: 1 }, preview: { flex: 1, padding: 12 }, scrim: { flex: 1, backgroundColor: '#0009', justifyContent: 'center', padding: 24 }, dialog: { padding: 20, borderRadius: 16, gap: 12 } });
+const styles = StyleSheet.create({ root: { flex: 1, gap: 8 }, header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }, title: { fontSize: 20, fontWeight: '600' }, row: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }, button: { minWidth: 44, minHeight: 44, paddingHorizontal: 10, paddingVertical: 12, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, input: { minHeight: 44, borderWidth: 1, borderRadius: 10, padding: 10 }, drives: { flexGrow: 0, maxHeight: 56 }, crumbs: { flexGrow: 0, maxHeight: 56 }, content: { flex: 1 }, split: { flexDirection: 'row', gap: 16 }, list: { flex: 1 }, entry: { minHeight: 60, padding: 12, gap: 5, borderBottomWidth: 1 }, preview: { flex: 1, padding: 12 }, scrim: { flex: 1, backgroundColor: '#0009', justifyContent: 'center' }, dialog: { padding: 20, borderRadius: 16, gap: 12 } });
+
+function RemoteFilesPromptDialog({
+  title,
+  value,
+  onChangeText,
+  theme,
+  onCancel,
+  onSubmit,
+}: {
+  title: string;
+  value: string;
+  onChangeText: (text: string) => void;
+  theme: ReturnType<typeof useApprovalTheme>;
+  onCancel: () => void;
+  onSubmit: () => void;
+}) {
+  const modalInsets = useEffectiveSafeAreaInsets();
+  return (
+    <KeyboardAvoidingView
+      behavior="padding"
+      style={[
+        styles.scrim,
+        {
+          paddingTop: modalInsets.top + 24,
+          paddingBottom: modalInsets.bottom + 24,
+          paddingLeft: modalInsets.left + 24,
+          paddingRight: modalInsets.right + 24,
+        },
+      ]}
+    >
+      <View style={[styles.dialog, { backgroundColor: theme.bg1 }]}>
+        <Text style={[styles.title, { color: theme.textHi }]}>{title}</Text>
+        <TextInput
+          autoFocus
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel={title}
+          value={value}
+          onChangeText={onChangeText}
+          style={[styles.input, { color: theme.textHi, borderColor: theme.border }]}
+        />
+        <View style={styles.row}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Cancel" style={[styles.button, { borderColor: theme.border }]} onPress={onCancel}>
+            <Text style={{ color: theme.textHi }}>Cancel</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Next" style={[styles.button, { borderColor: theme.border }]} onPress={onSubmit}>
+            <Text style={{ color: theme.textHi }}>Next</Text>
+          </Pressable>
+        </View>
+      </View>
+    </KeyboardAvoidingView>
+  );
+}
