@@ -1,3 +1,4 @@
+import { SupportToolActions, type SupportToolRoute } from './SupportToolActions';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { classifyLayoutTier, getAdaptiveContainerMaxWidth } from '../../lib/adaptiveLayout';
@@ -25,7 +26,7 @@ import { formatCountLabel, formatDetailValue, formatIpValue, formatOsVersionValu
 
 interface Props {
   route: { params: { device: Device } };
-  navigation: { navigate: (screen: 'RemoteDesktop', params: { device: Device }) => void };
+  navigation: { navigate: (screen: SupportToolRoute, params: { device: Device }) => void };
 }
 
 /**
@@ -311,6 +312,8 @@ export function DeviceDetailScreen({ route, navigation }: Props) {
         {device.name}
       </Text>
 
+      <SupportToolActions device={device} open={screen => navigation.navigate(screen, { device })} />
+
       <View style={{ marginTop: spacing[5] }}>
         {device.hostname ? (
           <DetailRow
@@ -465,16 +468,6 @@ export function DeviceDetailScreen({ route, navigation }: Props) {
           marginTop: spacing[3],
         }}
       >
-        <ActionButton
-          label="Connect Desktop"
-          onPress={() => navigation.navigate('RemoteDesktop', { device })}
-          loading={false}
-          disabled={offline || actionLoading !== null}
-          textHi={theme.textHi}
-          bg={theme.bg2}
-          border={theme.border}
-          brand={theme.brand}
-        />
         <ActionButton
           label="Reboot"
           onPress={() => handleAction('reboot')}

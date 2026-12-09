@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "preflight": "node scripts/preflight.mjs",
-    "write-google-services": "node scripts/write-google-services.mjs"
+    "write-google-services": "node scripts/write-google-services.mjs",
+    "build-terminal-assets": "node scripts/build-terminal-assets.mjs"
   },
   "dependencies": {
     "@config-plugins/react-native-webrtc": "^15.0.2",
@@ -22,6 +23,8 @@
     "@react-navigation/native-stack": "^7.14.6",
     "@reduxjs/toolkit": "^2.14.0",
     "@sentry/react-native": "^8.30.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "babel-preset-expo": "~57.0.13",
     "expo": "~57.0.34",
     "expo-build-properties": "~57.0.24",

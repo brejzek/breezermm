@@ -1,3 +1,5 @@
+import { TerminalScreen } from '../screens/terminal/TerminalScreen';
+import { RemoteFilesScreen } from '../screens/files/RemoteFilesScreen';
 import { useEffect } from 'react';
 import { View } from 'react-native';
 import type { NavigatorScreenParams } from '@react-navigation/native';
@@ -119,6 +121,8 @@ export type MainTabParamList = {
 export type MainRootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabParamList> | undefined;
   RemoteDesktop: { device: Device };
+  Terminal: { device: Device };
+  RemoteFiles: { device: Device };
 };
 
 const MainRootStack = createNativeStackNavigator<MainRootStackParamList>();
@@ -353,6 +357,8 @@ export function MainNavigator() {
   return (
     <MainRootStack.Navigator screenOptions={{ headerShown: false }}>
       <MainRootStack.Screen name="MainTabs" component={MainTabsNavigator} />
+      <MainRootStack.Screen name="Terminal" component={TerminalScreen} options={{ presentation: 'fullScreenModal', gestureEnabled: false }} />
+      <MainRootStack.Screen name="RemoteFiles" component={RemoteFilesScreen} options={{ presentation: 'fullScreenModal', gestureEnabled: false }} />
       <MainRootStack.Screen
         name="RemoteDesktop"
         component={RemoteDesktopScreen}
