@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Alert,
-  Dimensions,
+  useWindowDimensions,
   Linking,
   Modal,
   Pressable,
@@ -111,7 +111,7 @@ export function SettingsSheet({ visible, onCancel }: Props) {
   const wispPrefsError = useAppSelector(selectWispNudgePrefsError);
   const wispPrefsErrorKind = useAppSelector(selectWispNudgePrefsErrorKind);
 
-  const screenWidth = Dimensions.get('window').width;
+  const { width: screenWidth } = useWindowDimensions();
   const sheetWidth = Math.min(screenWidth * 0.84, 420);
 
   const tx = useSharedValue(sheetWidth);

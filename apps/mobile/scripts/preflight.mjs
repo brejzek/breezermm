@@ -42,6 +42,8 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
+import { resolveSentryDsn } from '../src/config/sentryDsn.js';
 
 // The build gate's own rules, so this script and the thing that actually fails
 // the build can never drift apart. CommonJS on the other side; Node resolves
@@ -55,32 +57,30 @@ const isDev = process.argv.includes('--dev') || process.env.BREEZE_MOBILE_DEV ==
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** Minimal `KEY=value` reader. Enough for our own files; not a dotenv clone. */
+/** Parse dotenv syntax while preserving explicitly empty declarations. */
 function readDotenv(name) {
   const path = resolve(projectRoot, name);
-  if (!existsSync(path)) return {};
-  /** @type {Record<string, string>} */
-  const out = {};
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const m = /^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (m && m[2]) out[m[1]] = m[2].replace(/^["']|["']$/g, '');
-  }
-  return out;
+  return existsSync(path) ? parseEnv(readFileSync(path, 'utf8')) : {};
 }
 
-/**
- * Read the same files the real build reads, rather than requiring the caller to
- * source them first. Neither is loaded from the shell in a real build: Expo
- * loads `.env` when it bundles, and `sentry-xcode.sh` loads
- * `.env.sentry-build-plugin` itself — Xcode build phases do not inherit an
- * interactive shell's environment. A preflight that only looked at `process.env`
- * would report failures for a perfectly configured machine, which trains people
- * to ignore it.
- *
- * Real environment variables still win, so CI can override either file.
- */
-const fileEnv = { ...readDotenv('.env'), ...readDotenv('.env.sentry-build-plugin') };
-const env = (name) => process.env[name] || fileEnv[name];
+// Match Expo's dotenv precedence (highest priority last). Release preflight
+// defaults to production even when invoked outside an Xcode build phase.
+const mode = process.env.NODE_ENV || 'production';
+const dotenvFiles = [
+  '.env',
+  `.env.${mode}`,
+  ...(mode === 'test' ? [] : ['.env.local']),
+  `.env.${mode}.local`,
+];
+const expoEnv = Object.assign({}, ...dotenvFiles.map(readDotenv));
+// Sentry's credential file supplies build-only values; Expo and explicitly
+// exported values take precedence, including empty strings.
+const buildEnv = {
+  ...readDotenv('.env.sentry-build-plugin'),
+  ...expoEnv,
+  ...process.env,
+};
+const env = (name) => buildEnv[name];
 
 const uploadDisabled =
   env('SENTRY_DISABLE_AUTO_UPLOAD') === 'true' || env('SENTRY_ALLOW_FAILURE') === 'true';
@@ -90,10 +90,16 @@ const checks = [
   {
     name: 'EXPO_PUBLIC_SENTRY_DSN',
     value: env('EXPO_PUBLIC_SENTRY_DSN'),
-    problem: (v) =>
-      !v
-        ? 'not set — the build will ship with crash and error reporting disabled, silently'
-        : null,
+    problem: () => {
+      try {
+        // Preflight always validates Release readiness, sharing the build gate's
+        // narrow telemetry opt-out without weakening the API URL check below.
+        resolveSentryDsn({ ...buildEnv, CONFIGURATION: 'Release' });
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    },
   },
   {
     name: 'EXPO_PUBLIC_API_URL',
